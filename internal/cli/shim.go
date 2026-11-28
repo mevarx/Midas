@@ -11,13 +11,15 @@ import (
 )
 
 func (c *Ctx) cmdShim(args []string) error {
-	fs := flag.NewFlagSet("shim", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("shim", "shim <app>")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	dirF := fs.String("dir", "", "directory for the wrapper (must be on PATH)")
 	commandF := fs.String("command", "", "real executable to wrap (default: the definition's launch command)")
 	force := fs.Bool("force", false, "overwrite an existing wrapper")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {

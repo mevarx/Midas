@@ -440,6 +440,18 @@ func (c *Ctx) closeLog() {
 	}
 }
 
+// newFlagSet creates a command flag set whose -h/--help prints a real usage
+// line above the flag list instead of flag's bare "Usage of <name>" header.
+func (c *Ctx) newFlagSet(name, usage string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(c.UI.Err)
+	fs.Usage = func() {
+		fmt.Fprintln(c.UI.Err, "usage: midas "+usage)
+		fs.PrintDefaults()
+	}
+	return fs
+}
+
 func shortUsage() string {
 	return "usage: midas <command> [flags]\ncommands: init, list, move, resume, run, status, restore, rollback, plan, analyze, backup, apps, doctor, completion, shim"
 }
@@ -454,6 +466,7 @@ Commands:
   init                     set the vault and backup directory
   list                     show known apps, targets, sizes and state
   move <app>               move an app's folders into the vault and link them
+  move --all               move every app that has targets to move
   resume <app>             safely restart a validated interrupted copy
   plan <app>               show a read-only move plan
   analyze <app>            inspect targets and move readiness without changes

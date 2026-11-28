@@ -9,8 +9,7 @@ import (
 )
 
 func (c *Ctx) cmdRollback(args []string) error {
-	fs := flag.NewFlagSet("rollback", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("rollback", "rollback <app> [--source auto|bak|vault|backup] [--target <name>]")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	backupID := fs.String("backup", "", "use this backup set")
 	source := fs.String("source", "auto", "auto|bak|vault|backup")
@@ -19,6 +18,9 @@ func (c *Ctx) cmdRollback(args []string) error {
 	var targetFlags stringList
 	fs.Var(&targetFlags, "target", "roll back only this target (repeatable)")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {

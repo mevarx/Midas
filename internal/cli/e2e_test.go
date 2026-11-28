@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mevarx/Midas/internal/manifest"
@@ -21,6 +22,30 @@ func runCLI(t *testing.T, args ...string) int {
 	return code
 }
 
+// sandboxHomeEnv points every home-ish environment variable that builtin app
+// definitions can expand at its own scratch directory, so a test that moves
+// data can never resolve a builtin target to the real user profile. Any test
+// that invokes move-like commands against builtin definitions MUST call this
+// first: without it, `move --all` walks every app on the real machine.
+func sandboxHomeEnv(t *testing.T, root string) {
+	t.Helper()
+	perVar := []string{
+		"APPDATA", "LOCALAPPDATA",
+		"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+		"AMP_HOME", "CLAUDE_CONFIG_DIR", "CLINE_DIR", "CODEX_HOME",
+		"CONTINUE_GLOBAL_DIR", "COPILOT_CACHE_HOME", "COPILOT_HOME",
+		"CRUSH_CACHE_DIR", "CRUSH_GLOBAL_CONFIG", "CRUSH_GLOBAL_DATA",
+		"CURSOR_DATA_DIR", "HERMES_HOME", "QWEN_HOME",
+	}
+	home := filepath.Join(root, "home")
+	for _, name := range perVar {
+		// Inside the home: target validation refuses paths outside it.
+		t.Setenv(name, filepath.Join(home, "sandbox", strings.ToLower(name)))
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+}
+
 // TestEndToEndMoveStatusRestoreThroughRunContext covers the primary user
 // pipeline at the CLI level: init a vault, move a real app target, verify the
 // link and manifest, read status, then restore everything back. The codex
@@ -31,8 +56,8 @@ func TestEndToEndMoveStatusRestoreThroughRunContext(t *testing.T) {
 	// A config path that does not exist: Load falls back to defaults, so the
 	// test never reads the developer's or runner's real Midas config.
 	t.Setenv("MIDAS_CONFIG", filepath.Join(root, "no-such-config.toml"))
-	source := filepath.Join(root, "home", ".codex")
-	t.Setenv("CODEX_HOME", source)
+	sandboxHomeEnv(t, root)
+	source := os.Getenv("CODEX_HOME")
 	vault := filepath.Join(root, "vault")
 
 	fixture := map[string]string{
@@ -123,5 +148,56 @@ func assertRealDirectoryCLI(t *testing.T, path string) {
 			t.Fatalf("%s is still a link after restore", path)
 		}
 		t.Fatalf("%s is not a real directory: %v, %v", path, info, err)
+	}
+}
+
+// TestMoveHelpAndBatchAll pins the CLI surface fixes: per-command --help
+// exits 0 with a usage line, and move --all moves every movable app without
+// requiring each app to be named.
+func TestMoveHelpAndBatchAll(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("MIDAS_CONFIG", filepath.Join(root, "no-such-config.toml"))
+	sandboxHomeEnv(t, root)
+	source := os.Getenv("CODEX_HOME")
+	vault := filepath.Join(root, "vault")
+	if err := os.MkdirAll(filepath.Join(source, "prompts"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "config.toml"), []byte("model = \"o4-mini\""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// --help prints usage and exits 0 instead of flag's raw dump and error.
+	if code := runCLI(t, "move", "--help"); code != ExitOK {
+		t.Fatalf("move --help exited %d, want %d", code, ExitOK)
+	}
+	if code := runCLI(t, "status", "--help"); code != ExitOK {
+		t.Fatalf("status --help exited %d, want %d", code, ExitOK)
+	}
+
+	// --all rejects a positional app.
+	if code := runCLI(t, "--vault", vault, "--yes", "move", "--all", "codex"); code != ExitUsage {
+		t.Fatalf("move --all <app> exited %d, want %d", code, ExitUsage)
+	}
+
+	if code := runCLI(t, "--vault", vault, "--yes", "init"); code != ExitOK {
+		t.Fatalf("init exited %d, want %d", code, ExitOK)
+	}
+	if code := runCLI(t, "--vault", vault, "--yes", "move", "--all"); code != ExitOK {
+		t.Fatalf("move --all exited %d, want %d", code, ExitOK)
+	}
+	if ok, detail := mover.HealthCheck(source, filepath.Join(vault, "apps", "codex", "data")); !ok {
+		t.Fatalf("move --all left an unhealthy link: %s", detail)
+	}
+
+	// status accepts an app filter and rejects an unknown app.
+	if code := runCLI(t, "--vault", vault, "status", "codex"); code != ExitOK {
+		t.Fatalf("status codex exited %d, want %d", code, ExitOK)
+	}
+	if code := runCLI(t, "--vault", vault, "status", "no-such-app"); code != ExitUsage {
+		t.Fatalf("status with an unknown app exited %d, want %d", code, ExitUsage)
+	}
+	if code := runCLI(t, "--vault", vault, "doctor", "codex"); code != ExitOK {
+		t.Fatalf("doctor codex exited %d, want %d", code, ExitOK)
 	}
 }

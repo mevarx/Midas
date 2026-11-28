@@ -17,12 +17,14 @@ func (c *Ctx) cmdRun(args []string) int {
 			break
 		}
 	}
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("run", "run <app> [--clean-tmp] -- <command> [args...]")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	cleanTmp := fs.Bool("clean-tmp", false, "remove this app's temp files after the child exits")
 	allowFallback := fs.Bool("allow-fallback", false, "allow the system temp directory when the vault is unreachable")
 	if err := fs.Parse(left); err != nil {
+		if err == flag.ErrHelp {
+			return ExitOK // usage was printed by fs.Usage
+		}
 		c.UI.Errorf("%v", err)
 		return ExitUsage
 	}

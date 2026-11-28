@@ -30,7 +30,6 @@ func TestCmdMoveRefusesHeldVaultLock(t *testing.T) {
 		t.Fatalf("hold vault lock: %v", err)
 	}
 	t.Cleanup(func() { _ = handle.Release() })
-
 	defs, err := apps.Builtins()
 	if err != nil {
 		t.Fatalf("builtin apps: %v", err)
@@ -45,6 +44,9 @@ func TestCmdMoveRefusesHeldVaultLock(t *testing.T) {
 	if def == nil {
 		t.Fatal("builtin claude-code definition is missing")
 	}
+	// Sandbox the home so the expanded targets resolve into the test root
+	// and the refusal check cannot observe (or depend on) the real profile.
+	sandboxHomeEnv(t, vault)
 	var sources []string
 	for _, target := range def.Targets {
 		if target.Path() == "" {

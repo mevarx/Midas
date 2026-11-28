@@ -18,6 +18,9 @@ increments the schema version and is documented here.
   warnings, and the `mutations` list (empty for this command).
 - `move`, `restore`, `rollback`, `backup`, and `apps`: command-specific result
   objects. See their `--help` output and the matching command documentation.
+  `move --all` emits `moves`: a list of per-app summaries, each with `app`,
+  `targets`, optional `mode` and `backup_sets`, and an `error` string when
+  that app failed.
 - Errors: `error.code` is the process exit code; `error.code_name` is stable;
   `error.message` is human-readable. Messages can improve without changing the
   code. Do not parse prose for control flow.

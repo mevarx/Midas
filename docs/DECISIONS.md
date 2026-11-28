@@ -69,9 +69,10 @@ taken. Behavior guarantees live in `SAFETY.md`; compatibility policy in
   it.
 - **Retention.** `keep` asks after the move ([y/N], default No).
   `delete-on-success` deletes through the same protected path. `<N>d` is swept
-  on later runs (currently `midas status`); a configured age policy is treated
-  as the user's standing confirmation, so no prompt is shown. Every deletion
-  still passes the journal, lock, and link-health rules.
+  on mutating runs that hold the vault lock (`midas move`, `midas doctor
+  --repair`); read-only commands like `midas status` never delete. A configured
+  age policy is treated as the user's standing confirmation, so no prompt is
+  shown. Every deletion still passes the journal, lock, and link-health rules.
 - Deletion is implemented **only** in `internal/backup` (`Delete` /
   `CheckDelete`). It walks with `Lstat` semantics, clears read-only flags, does
   not follow links, and removes `BACKUP.json` last. `os.RemoveAll` is never used

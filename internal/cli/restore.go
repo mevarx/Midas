@@ -12,8 +12,7 @@ import (
 )
 
 func (c *Ctx) cmdRestore(args []string) error {
-	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("restore", "restore <app> [--target <name>] [--keep-vault-copy]")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	keepVault := fs.Bool("keep-vault-copy", false, "keep the vault copy after restoring")
 	force := fs.Bool("force", false, "restore even if the app appears to be running")
@@ -21,6 +20,9 @@ func (c *Ctx) cmdRestore(args []string) error {
 	var targetFlags stringList
 	fs.Var(&targetFlags, "target", "restore only this target (repeatable)")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {

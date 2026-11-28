@@ -25,9 +25,29 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
+// moveParams carries the per-invocation move flags shared by every app in
+// the run.
+type moveParams struct {
+	targets      []string
+	mode         string
+	backupRoot   string
+	restorePoint string
+	force        bool
+	workers      int
+	understood   bool
+}
+
+// moveSummary is the per-app result used by `move --all` reporting.
+type moveSummary struct {
+	App        string   `json:"app"`
+	Mode       string   `json:"mode,omitempty"`
+	Targets    int      `json:"targets"`
+	BackupSets []string `json:"backup_sets,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
 func (c *Ctx) cmdMove(args []string) error {
-	fs := flag.NewFlagSet("move", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("move", "move <app> [--target <name>] [--backup full|essential|none] | move --all")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	var targetFlags stringList
 	fs.Var(&targetFlags, "target", "move only this target (repeatable)")
@@ -37,19 +57,25 @@ func (c *Ctx) cmdMove(args []string) error {
 	force := fs.Bool("force", false, "move even if the app appears to be running")
 	workers := fs.Int("copy-workers", 1, "bounded copy workers (1-16; default 1)")
 	understood := fs.Bool("i-understand-no-backup", false, "required with --backup=none")
+	all := fs.Bool("all", false, "move every app that has targets to move")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return failf(ExitUsage, "usage: midas move <app> [--target <name>]")
-	}
 	if *workers < 1 || *workers > 16 {
 		return failf(ExitUsage, "--copy-workers must be between 1 and 16")
 	}
-	appID := fs.Arg(0)
+	if *all && fs.NArg() > 0 {
+		return failf(ExitUsage, "usage: midas move <app> [flags] or midas move --all [flags]")
+	}
+	if !*all && fs.NArg() != 1 {
+		return failf(ExitUsage, "usage: midas move <app> [--target <name>]")
+	}
 	vault, err := c.requireVault()
 	if err != nil {
 		return err
@@ -61,28 +87,119 @@ func (c *Ctx) cmdMove(args []string) error {
 		}
 		defer release()
 	}
-	def, err := c.app(appID)
-	if err != nil {
-		return err
-	}
-	if errs := apps.ValidateForHost(def, vault); len(errs) > 0 {
-		return failf(ExitUsage, "app definition %s is invalid:\n  %v", def.ID, errs)
+	params := moveParams{
+		targets:      targetFlags,
+		mode:         *backupMode,
+		backupRoot:   *backupDirF,
+		restorePoint: *restorePointF,
+		force:        *force,
+		workers:      *workers,
+		understood:   *understood,
 	}
 
-	mode := *backupMode
+	var appIDs []string
+	if *all {
+		defs, err := apps.All()
+		if err != nil {
+			return err
+		}
+		if len(defs) == 0 {
+			return failf(ExitUsage, "no app definitions found")
+		}
+		for _, d := range defs {
+			appIDs = append(appIDs, d.ID)
+		}
+	} else {
+		appIDs = []string{fs.Arg(0)}
+	}
+
+	var summaries []moveSummary
+	var firstErr error
+	for i, appID := range appIDs {
+		if *all {
+			def, err := apps.Get(appID)
+			if err != nil {
+				return err
+			}
+			// One inapplicable or invalid definition must not abort the
+			// whole batch; it is reported and skipped.
+			if errs := apps.ValidateForHost(def, vault); len(errs) > 0 {
+				c.UI.Warnf("skipping %s: app definition is invalid on this host:\n  %v", appID, errs)
+				summaries = append(summaries, moveSummary{App: appID, Error: "invalid app definition for this host"})
+				continue
+			}
+		}
+		s, err := c.moveOneApp(appID, vault, params)
+		if s != nil {
+			summaries = append(summaries, *s)
+		}
+		if err != nil {
+			c.Logf("move failed app=%s: %v", appID, err)
+			// A failed move leaves a recoverable state behind; proceeding
+			// into the next app while the user has not seen this failure
+			// would hide it. Stop the batch here.
+			firstErr = err
+			_ = i
+			break
+		}
+	}
+	if firstErr != nil && len(appIDs) == 1 {
+		return firstErr
+	}
+	if c.G.JSON {
+		if len(appIDs) == 1 {
+			if firstErr != nil {
+				return firstErr
+			}
+			return c.UI.PrintJSON(map[string]any{
+				"app": summaries[0].App, "mode": summaries[0].Mode,
+				"targets": summaries[0].Targets, "backup_sets": summaries[0].BackupSets,
+			})
+		}
+		_ = c.UI.PrintJSON(map[string]any{"moves": summaries})
+		if firstErr != nil {
+			// The per-app error is already in the moves array; exit with the
+			// failure code without printing a second JSON error document.
+			return silent(firstErr)
+		}
+		return nil
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	if *all {
+		moved := 0
+		for _, s := range summaries {
+			moved += s.Targets
+		}
+		c.UI.Infof("move --all complete: %d target(s) moved across %d app(s)", moved, len(summaries))
+	}
+	return nil
+}
+
+func (c *Ctx) moveOneApp(appID, vault string, p moveParams) (*moveSummary, error) {
+	def, err := c.app(appID)
+	if err != nil {
+		return nil, err
+	}
+	if errs := apps.ValidateForHost(def, vault); len(errs) > 0 {
+		return nil, failf(ExitUsage, "app definition %s is invalid:\n  %v", def.ID, errs)
+	}
+
+	mode := p.mode
 	if mode == "" {
 		mode = c.Cfg.Backup
 	}
 	switch mode {
 	case backup.ModeFull, backup.ModeEssential, backup.ModeNone:
 	default:
-		return failf(ExitUsage, "--backup must be full, essential or none, got %q", mode)
+		return nil, failf(ExitUsage, "--backup must be full, essential or none, got %q", mode)
 	}
-	rpPolicy := *restorePointF
+	rpPolicy := p.restorePoint
 	if rpPolicy == "" {
 		rpPolicy = c.Cfg.RestorePoint
 	}
-	backupRoot := *backupDirF
+	backupRoot := p.backupRoot
 	if backupRoot == "" {
 		backupRoot = c.Cfg.EffectiveBackupDir(vault)
 	}
@@ -90,12 +207,12 @@ func (c *Ctx) cmdMove(args []string) error {
 	// Select targets.
 	resolved, err := resolveTargets(def, vault)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	wanted := map[string]bool{}
-	for _, n := range targetFlags {
+	for _, n := range p.targets {
 		if _, ok := def.TargetByName(n); !ok {
-			return failf(ExitUsage, "app %s has no target %q (targets: %s)", def.ID, n, strings.Join(def.TargetNames(), ", "))
+			return nil, failf(ExitUsage, "app %s has no target %q (targets: %s)", def.ID, n, strings.Join(def.TargetNames(), ", "))
 		}
 		wanted[n] = true
 	}
@@ -115,25 +232,25 @@ func (c *Ctx) cmdMove(args []string) error {
 			c.UI.Warnf("%s/%s: destination %s already exists; skipping", def.ID, t.Name, t.Dest)
 		default:
 			if mover.JournalExists(vault, def.ID, t.Name) {
-				return failf(ExitGeneral, "an incomplete move journal exists for %s/%s; run `midas resume %s` or `midas rollback %s`", def.ID, t.Name, def.ID, def.ID)
+				return nil, failf(ExitGeneral, "an incomplete move journal exists for %s/%s; run `midas resume %s` or `midas rollback %s`", def.ID, t.Name, def.ID, def.ID)
 			}
 			if pathOverlaps(t.Source, vault) {
-				return failf(ExitUsage, "refusing to move %q: the vault %q overlaps it (a vault inside a target would recurse)", t.Source, vault)
+				return nil, failf(ExitUsage, "refusing to move %q: the vault %q overlaps it (a vault inside a target would recurse)", t.Source, vault)
 			}
 			todo = append(todo, t)
 		}
 	}
 	if len(todo) == 0 {
 		c.UI.Infof("nothing to move for %s", def.ID)
-		return nil
+		return &moveSummary{App: def.ID, Mode: mode, Targets: 0}, nil
 	}
 
-	if err := c.refuserunning(def, *force); err != nil {
-		return err
+	if err := c.refuserunning(def, p.force); err != nil {
+		return nil, err
 	}
 	if mode != backup.ModeNone {
 		if err := c.ensureBackupLocation(backupRoot); err != nil {
-			return failf(ExitBackupFailed, "%v", err)
+			return nil, failf(ExitBackupFailed, "%v", err)
 		}
 	}
 
@@ -151,7 +268,7 @@ func (c *Ctx) cmdMove(args []string) error {
 	for _, t := range todo {
 		b, f, err := mover.Measure(t.Source)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		it := planItem{target: t, bytes: b, files: f}
 		if mode == backup.ModeFull {
@@ -159,7 +276,7 @@ func (c *Ctx) cmdMove(args []string) error {
 		} else if mode == backup.ModeEssential {
 			est, err := backup.EstimateBackup(t.Source, mode, rule)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			it.backupEst = est
 		}
@@ -179,12 +296,12 @@ func (c *Ctx) cmdMove(args []string) error {
 
 	vaultFree, err := platform.Current().FreeSpace(vault)
 	if err != nil {
-		return failf(ExitVaultUnreach, "cannot read free space on the vault: %v", err)
+		return nil, failf(ExitVaultUnreach, "cannot read free space on the vault: %v", err)
 	}
 	backupFree, err := platform.Current().FreeSpace(backupRoot)
 	if err != nil {
 		if mode != backup.ModeNone {
-			return failf(ExitBackupFailed, "cannot read free space on the backup location: %v", err)
+			return nil, failf(ExitBackupFailed, "cannot read free space on the backup location: %v", err)
 		}
 		backupFree = 0
 	}
@@ -210,7 +327,7 @@ func (c *Ctx) cmdMove(args []string) error {
 		}
 	}
 	if len(missing) > 0 {
-		return failf(ExitNoSpace, "not enough space: %s.\nUse --backup-dir on another drive, or deliberately choose --backup=essential (never silently downgraded).", strings.Join(missing, "; "))
+		return nil, failf(ExitNoSpace, "not enough space: %s.\nUse --backup-dir on another drive, or deliberately choose --backup=essential (never silently downgraded).", strings.Join(missing, "; "))
 	}
 
 	// Print the plan.
@@ -248,34 +365,34 @@ func (c *Ctx) cmdMove(args []string) error {
 
 	if c.G.DryRun {
 		c.UI.Infof("dry run: nothing was changed")
-		return nil
+		return &moveSummary{App: def.ID, Mode: mode, Targets: len(items)}, nil
 	}
 
 	if mode == backup.ModeNone {
-		if !*understood {
-			return failf(ExitUsage, "--backup=none also needs --i-understand-no-backup")
+		if !p.understood {
+			return nil, failf(ExitUsage, "--backup=none also needs --i-understand-no-backup")
 		}
 		ok, err := c.UI.ConfirmTyped("No backup will be taken. This cannot be undone if something goes wrong.", "no backup")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !ok {
-			return failf(ExitUsage, "confirmation did not match; nothing was changed")
+			return nil, failf(ExitUsage, "confirmation did not match; nothing was changed")
 		}
 	}
 
 	ok, err := c.confirm(fmt.Sprintf("Move %d target(s) for %s?", len(items), def.ID), true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok {
-		return failf(ExitGeneral, "cancelled; nothing was changed")
+		return nil, failf(ExitGeneral, "cancelled; nothing was changed")
 	}
 
 	// The safety net: one restore-point attempt per move.
 	rp, err := snapshot.Create(rpPolicy)
 	if err != nil {
-		return failf(ExitBackupFailed, "%v", err)
+		return nil, failf(ExitBackupFailed, "%v", err)
 	}
 	if rp.Attempted && !rp.Created {
 		c.UI.Warnf("restore point not created: %s", rp.Reason)
@@ -284,7 +401,7 @@ func (c *Ctx) cmdMove(args []string) error {
 
 	m, err := manifest.Load(vault)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	mgr := c.backupManager(vault)
 	var createdSets []*backup.Set
@@ -306,7 +423,7 @@ func (c *Ctx) cmdMove(args []string) error {
 			}, rp)
 			progress.Done()
 			if err != nil {
-				return failf(ExitBackupFailed, "%v", err)
+				return nil, failf(ExitBackupFailed, "%v", err)
 			}
 			createdSets = append(createdSets, set)
 			c.UI.Infof("backup set %s verified at %s", set.ID, set.Dir)
@@ -332,7 +449,7 @@ func (c *Ctx) cmdMove(args []string) error {
 		entry, merr := mover.MoveTarget(mover.MoveOptions{
 			App:               appID,
 			Context:           c.Context,
-			Workers:           *workers,
+			Workers:           p.workers,
 			Target:            apps.Target{Name: it.target.Name},
 			Source:            it.target.Source,
 			Dest:              it.target.Dest,
@@ -347,7 +464,7 @@ func (c *Ctx) cmdMove(args []string) error {
 			VerifyProgress:    verifyReporter,
 			Stage:             func(stage, detail string) { c.UI.Verbosef("%s: %s", it.target.Name, detail) },
 			Warn:              func(f string, a ...any) { c.UI.Warnf(f, a...) },
-			Recheck:           func() error { return c.refuserunning(def, *force) },
+			Recheck:           func() error { return c.refuserunning(def, p.force) },
 		})
 		if merr != nil {
 			if progress != nil {
@@ -358,15 +475,15 @@ func (c *Ctx) cmdMove(args []string) error {
 			}
 			c.Logf("move failed app=%s target=%s: %v", appID, it.target.Name, merr)
 			if errorsIsVerify(merr) {
-				return failf(ExitVerifyFailed, "%v", merr)
+				return nil, failf(ExitVerifyFailed, "%v", merr)
 			}
 			// A mid-move re-check surfaces the wired c.refuserunning
 			// codedError through MoveTarget's %w wrapping; keep its exit code.
 			var coded *codedError
 			if errors.As(merr, &coded) {
-				return failf(coded.code, "%v", merr)
+				return nil, failf(coded.code, "%v", merr)
 			}
-			return failf(ExitGeneral, "%v", merr)
+			return nil, failf(ExitGeneral, "%v", merr)
 		}
 		if progress != nil {
 			progress.Done()
@@ -378,21 +495,20 @@ func (c *Ctx) cmdMove(args []string) error {
 	}
 
 	c.Logf("move complete app=%s mode=%s targets=%d", def.ID, mode, len(items))
-	if c.G.JSON {
-		return c.UI.PrintJSON(map[string]any{
-			"app": def.ID, "mode": mode, "targets": len(items),
-			"backup_sets": setIDs(createdSets),
-		})
-	}
 
 	// Retention.
 	if err := c.applyRetention(vault, createdSets); err != nil {
 		c.UI.Warnf("%v", err)
 	}
-	if len(createdSets) > 0 {
+	// The "<N>d" policy sweeps expired sets here, on a mutating run that
+	// already holds the vault lock — never from read-only commands.
+	c.sweepRetention(vault)
+	if len(createdSets) > 0 && !c.G.JSON {
 		c.UI.Infof("backups are kept until you delete them: `midas backup delete <id>`")
 	}
-	return nil
+	return &moveSummary{
+		App: def.ID, Mode: mode, Targets: len(items), BackupSets: setIDs(createdSets),
+	}, nil
 }
 
 func setIDs(sets []*backup.Set) []string {

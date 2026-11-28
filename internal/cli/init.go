@@ -10,11 +10,13 @@ import (
 )
 
 func (c *Ctx) cmdInit(args []string) error {
-	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("init", "init [--backup-dir <dir>]")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	backupF := fs.String("backup-dir", "", "where backup sets are stored (default <vault>/backup)")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {

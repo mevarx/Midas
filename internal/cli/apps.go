@@ -13,10 +13,12 @@ func (c *Ctx) cmdApps(args []string) error {
 		return failf(ExitUsage, "usage: midas apps <list|show|validate|path>")
 	}
 	sub, rest := args[0], args[1:]
-	fs := flag.NewFlagSet("apps "+sub, flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("apps "+sub, "apps <list|show|validate|path> [app]")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	if err := fs.Parse(rest); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {

@@ -48,13 +48,15 @@ type planReport struct {
 }
 
 func (c *Ctx) cmdPlan(args []string) error {
-	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("plan", "plan <app>")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	backupMode := fs.String("backup", "", "backup mode: full|essential|none (default from config)")
 	var targetFlags stringList
 	fs.Var(&targetFlags, "target", "plan only this target (repeatable)")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {

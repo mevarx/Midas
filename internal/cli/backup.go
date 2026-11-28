@@ -32,10 +32,12 @@ func (c *Ctx) cmdBackup(args []string) error {
 }
 
 func (c *Ctx) backupList(args []string) error {
-	fs := flag.NewFlagSet("backup list", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("backup list", "backup list")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {
@@ -92,10 +94,12 @@ func (c *Ctx) backupList(args []string) error {
 }
 
 func (c *Ctx) backupShow(args []string) error {
-	fs := flag.NewFlagSet("backup show", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("backup show", "backup show <id>")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {
@@ -155,10 +159,12 @@ func (c *Ctx) backupShow(args []string) error {
 }
 
 func (c *Ctx) backupVerify(args []string) error {
-	fs := flag.NewFlagSet("backup verify", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("backup verify", "backup verify <id>")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {
@@ -191,11 +197,13 @@ func (c *Ctx) backupVerify(args []string) error {
 }
 
 func (c *Ctx) backupDelete(args []string) error {
-	fs := flag.NewFlagSet("backup delete", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("backup delete", "backup delete <id> [--all-completed]")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	allCompleted := fs.Bool("all-completed", false, "delete every set that is currently deletable")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {
@@ -297,7 +305,9 @@ func (c *Ctx) deleteBackupWithGuard(vault string, s *backup.Set, skipConfirm boo
 	return err
 }
 
-// sweepRetention implements the "<N>d" policy on later runs.
+// sweepRetention implements the "<N>d" policy. It deletes expired backup
+// sets, so the caller must hold the vault lock; it runs from mutating
+// commands (move, doctor --repair), never from read-only ones like status.
 func (c *Ctx) sweepRetention(vault string) {
 	if c.G.DryRun {
 		return
@@ -310,14 +320,6 @@ func (c *Ctx) sweepRetention(vault string) {
 	if err != nil || days <= 0 {
 		return
 	}
-	// Deletion is a mutation: take the vault lock so a concurrent move cannot
-	// race the sweep. status still reports when the lock is unavailable.
-	release, err := c.acquireVaultLock(vault)
-	if err != nil {
-		c.UI.Warnf("retention sweep skipped: %v", err)
-		return
-	}
-	defer release()
 	sets, err := c.backupManager(vault).List("")
 	if err != nil {
 		return

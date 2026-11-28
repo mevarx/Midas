@@ -30,10 +30,12 @@ type statusReport struct {
 }
 
 func (c *Ctx) cmdStatus(args []string) error {
-	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("status", "status")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {
@@ -43,8 +45,17 @@ func (c *Ctx) cmdStatus(args []string) error {
 	if err != nil {
 		return err
 	}
-	// The documented "<N>d" retention policy is swept on later runs.
-	c.sweepRetention(vault)
+	if fs.NArg() > 1 {
+		return failf(ExitUsage, "usage: midas status [app]")
+	}
+	appFilter := ""
+	if fs.NArg() == 1 {
+		appFilter = fs.Arg(0)
+		if _, err := c.app(appFilter); err != nil {
+			return err
+		}
+	}
+	// status is read-only by contract: no retention sweep, no writes.
 	m, err := manifest.Load(vault)
 	if err != nil {
 		return failf(ExitUnhealthy, "%v", err)
@@ -54,6 +65,9 @@ func (c *Ctx) cmdStatus(args []string) error {
 		rep.VaultFree = free
 	}
 	for _, e := range m.Entries {
+		if appFilter != "" && e.App != appFilter {
+			continue
+		}
 		ok, detail := mover.HealthCheck(e.OriginalPath, e.VaultPath)
 		se := statusEntry{
 			App: e.App, Target: e.Target, Original: e.OriginalPath,
@@ -75,6 +89,9 @@ func (c *Ctx) cmdStatus(args []string) error {
 		backupSets[set.ID] = set
 	}
 	for _, j := range journals {
+		if appFilter != "" && j.App != appFilter {
+			continue
+		}
 		if j.State != mover.StateDone && j.State != mover.StateRolledBack {
 			rep.Journals++
 			rep.Healthy = false

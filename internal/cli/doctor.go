@@ -17,12 +17,14 @@ import (
 )
 
 func (c *Ctx) cmdDoctor(args []string) error {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("doctor", "doctor [--repair | --report-only]")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	repair := fs.Bool("repair", false, "apply safe, explicitly planned repairs")
 	reportOnly := fs.Bool("report-only", false, "inspect state without applying repairs (default)")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {
@@ -34,6 +36,16 @@ func (c *Ctx) cmdDoctor(args []string) error {
 	vault, err := c.Vault()
 	if err != nil {
 		return err
+	}
+	if fs.NArg() > 1 {
+		return failf(ExitUsage, "usage: midas doctor [app]")
+	}
+	appFilter := ""
+	if fs.NArg() == 1 {
+		appFilter = fs.Arg(0)
+		if _, err := c.app(appFilter); err != nil {
+			return err
+		}
 	}
 	if *repair && !c.G.DryRun {
 		release, lerr := c.acquireVaultLock(vault)
@@ -121,6 +133,9 @@ func (c *Ctx) cmdDoctor(args []string) error {
 	// preconditions immediately before creating a link.
 	for i := range m.Entries {
 		e := &m.Entries[i]
+		if appFilter != "" && e.App != appFilter {
+			continue
+		}
 		ok, detail := mover.HealthCheck(e.OriginalPath, e.VaultPath)
 		if ok {
 			add("migration.healthy", "info", e.App, e.Target, e.OriginalPath, "migration link and vault destination are healthy", "no action required")
@@ -225,6 +240,9 @@ func (c *Ctx) cmdDoctor(args []string) error {
 
 	journalByTarget := make(map[string]*mover.Journal, len(journals))
 	for _, j := range journals {
+		if appFilter != "" && j.App != appFilter {
+			continue
+		}
 		key := j.App + "/" + j.Target
 		journalByTarget[key] = j
 		op := recoveryOperation(vault, j, m, backupByID, true)
@@ -250,6 +268,9 @@ func (c *Ctx) cmdDoctor(args []string) error {
 	} else {
 		knownPartials := map[string]bool{}
 		for _, def := range defs {
+			if appFilter != "" && def.ID != appFilter {
+				continue
+			}
 			targets, targetErr := resolveTargets(def, vault)
 			if targetErr != nil {
 				add("target.invalid", "warning", def.ID, "", "", targetErr.Error(), "review the target definition; no paths were changed")
@@ -313,6 +334,9 @@ func (c *Ctx) cmdDoctor(args []string) error {
 	}
 
 	for _, j := range journals {
+		if appFilter != "" && j.App != appFilter {
+			continue
+		}
 		if _, entry := m.Find(j.App, j.Target); entry == nil {
 			add("operation.filesystem_mismatch", "error", j.App, j.Target, mover.JournalPath(vault, j.App, j.Target), "journal has no matching manifest entry", "reconcile the journal and filesystem manually; automatic resume is unavailable for this state")
 		}
@@ -350,6 +374,12 @@ func (c *Ctx) cmdDoctor(args []string) error {
 		if !*repair {
 			c.UI.Infof("no changes were made; safe repairs require the explicit `midas doctor --repair` flag")
 		}
+	}
+	// A repair run is a mutating, maintenance action that already holds the
+	// vault lock; the "<N>d" backup-retention sweep belongs here, not in
+	// read-only commands.
+	if *repair && !c.G.DryRun && report.OK {
+		c.sweepRetention(vault)
 	}
 	if !report.OK {
 		return silent(failf(ExitUnhealthy, "%d unhealthy finding(s)", unhealthyCount(report.Findings)))

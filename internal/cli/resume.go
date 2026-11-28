@@ -12,12 +12,14 @@ import (
 )
 
 func (c *Ctx) cmdResume(args []string) error {
-	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("resume", "resume <app>")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	force := fs.Bool("force", false, "resume even if the app appears to be running")
 	workers := fs.Int("copy-workers", 1, "bounded copy workers (1-16; default 1)")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {

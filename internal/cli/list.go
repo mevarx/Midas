@@ -18,10 +18,12 @@ type listRow struct {
 }
 
 func (c *Ctx) cmdList(args []string) error {
-	fs := flag.NewFlagSet("list", flag.ContinueOnError)
-	fs.SetOutput(c.UI.Err)
+	fs := c.newFlagSet("list", "list")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil // usage was printed by fs.Usage
+		}
 		return failf(ExitUsage, "%v", err)
 	}
 	if err := c.syncGlobal(vaultF, cfgF, dry, yes, jsonF, verbose); err != nil {
