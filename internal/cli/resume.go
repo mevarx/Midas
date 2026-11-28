@@ -145,6 +145,9 @@ func (c *Ctx) cmdResume(args []string) error {
 		SourceBytes: bytes, SourceFiles: files, Manifest: m,
 		Warn:  func(f string, a ...any) { c.UI.Warnf(f, a...) },
 		Stage: func(stage, detail string) { c.UI.Verbosef("%s: %s", stage, detail) },
+		// The up-front refuserunning check happened before the copy restart;
+		// re-check immediately before the destructive swap, as cmdMove does.
+		Recheck: func() error { return c.refuserunning(def, *force) },
 	})
 	if err != nil {
 		return failf(ExitGeneral, "resume failed; the journal and recoverable copies were preserved: %v", err)

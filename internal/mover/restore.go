@@ -22,12 +22,16 @@ type RestoreOptions struct {
 	Vault          string
 	KeepVaultCopy  bool
 	Verify         string
-	Force          bool
 	Manifest       *manifest.Manifest
 	Progress       Reporter
 	VerifyProgress Reporter
 	Stage          func(stage, detail string)
 	Warn           func(format string, a ...any)
+	// Recheck is a point-in-time app-running check re-run immediately before
+	// the destructive transition (removing the link and placing the original
+	// data). A non-nil error aborts the restore; the vault copy is untouched.
+	// A nil Recheck means no check is performed.
+	Recheck func() error
 }
 
 // Restore copies an app's data back to its original location, verifies it,
@@ -80,6 +84,9 @@ func Restore(o RestoreOptions) error {
 	if sameVolume && !o.KeepVaultCopy {
 		// Rename back is atomic on one volume.
 		o.Stage("restoring", "renaming back (same volume)")
+		if err := o.recheck(); err != nil {
+			return err
+		}
 		if err := removeLinkIfAny(o.Source); err != nil {
 			return err
 		}
@@ -115,6 +122,9 @@ func Restore(o RestoreOptions) error {
 		if err := SaveJournal(o.Vault, j); err != nil {
 			return fmt.Errorf("write restore commit state: %w", err)
 		}
+		if err := o.recheck(); err != nil {
+			return err
+		}
 		if err := removeLinkIfAny(o.Source); err != nil {
 			return err
 		}
@@ -124,8 +134,11 @@ func Restore(o RestoreOptions) error {
 		if err := os.Rename(partial, o.Source); err != nil {
 			return fmt.Errorf("move verified copy into place: %w", err)
 		}
+		// The verified data is already committed at o.Source; a metadata
+		// cleanup failure must never fail the restore. The marker is stale
+		// and doctor can reconcile it.
 		if err := ForgetOwnership(filepath.Dir(partial), partial, o.OperationID, "restore-partial"); err != nil {
-			return fmt.Errorf("restored data is in place but ownership metadata could not be cleared: %w", err)
+			o.Warn("the restored data is in place, but ownership metadata at %s could not be cleared (%v); the data is safe and `midas doctor` can reconcile the stale marker", ownerPath(partial), err)
 		}
 		restored = true
 	}
@@ -153,6 +166,16 @@ func Restore(o RestoreOptions) error {
 	}
 	if err := RemoveJournal(o.Vault, o.App, o.Target); err != nil {
 		return fmt.Errorf("restore completed but journal could not be removed: %w", err)
+	}
+	return nil
+}
+
+func (o RestoreOptions) recheck() error {
+	if o.Recheck == nil {
+		return nil
+	}
+	if err := o.Recheck(); err != nil {
+		return fmt.Errorf("app started running during the restore: %w", err)
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package mover
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -619,6 +620,44 @@ func TestMoveSucceedsWhenOwnershipCleanupFails(t *testing.T) {
 	}
 	if got, rerr := os.ReadFile(filepath.Join(dest, "nested", "extra")); rerr != nil || string(got) != "more" {
 		t.Fatalf("committed destination data = %q, %v; want %q", got, rerr, "more")
+	}
+	assertNoJournal(t, vault, "example", "data")
+}
+
+// TestMoveAutoRollbackRunsAfterContextCancellation pins the guarantee that
+// the automatic rollback does not inherit a canceled context: a failure that
+// is not itself a cancellation (here, an unwritable manifest) must still roll
+// back even when the caller's context is already canceled.
+func TestMoveAutoRollbackRunsAfterContextCancellation(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "home", "data")
+	vault := filepath.Join(root, "vault")
+	dest := filepath.Join(vault, "apps", "example", "data")
+	writeSourceFixture(t, source)
+	// Failure injection: the manifest path is occupied by a directory, so the
+	// manifest write fails only after the rename and link were committed.
+	if err := os.MkdirAll(filepath.Join(vault, ".midas", "manifest.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := MoveTarget(MoveOptions{
+		App: "example", Target: apps.Target{Name: "data"},
+		Source: source, Dest: dest, Vault: vault, NoBackupConfirmed: true,
+		Manifest: manifest.Empty(), Context: ctx,
+	})
+	if err == nil {
+		t.Fatal("move with an unwritable manifest unexpectedly succeeded")
+	}
+	if strings.Contains(err.Error(), "automatic rollback also failed") {
+		t.Fatalf("automatic rollback inherited the canceled context: %v", err)
+	}
+	assertRealDirectory(t, source, "source after automatic rollback")
+	if got, rerr := os.ReadFile(filepath.Join(source, "state")); rerr != nil || string(got) != "value" {
+		t.Fatalf("original data was not restored: %q, %v", got, rerr)
+	}
+	if PathExists(dest) {
+		t.Fatal("vault copy survived automatic rollback")
 	}
 	assertNoJournal(t, vault, "example", "data")
 }

@@ -2,6 +2,7 @@ package mover
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -285,4 +286,81 @@ func assertNoJournalChange(t *testing.T, vault, app, target, id string) {
 	if err != nil || j == nil || j.OperationID != id {
 		t.Fatalf("refused restore disturbed the journal: %#v, %v", j, err)
 	}
+}
+
+// TestRestoreRecheckAbortsBeforeDestructiveStep pins the guarantee that the
+// app-running recheck runs immediately before the destructive transition and
+// that a tripped recheck leaves the link and the vault copy untouched.
+func TestRestoreRecheckAbortsBeforeDestructiveStep(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "home", "data")
+	vault := filepath.Join(root, "vault")
+	dest := filepath.Join(vault, "apps", "example", "data")
+	writeSourceFixture(t, source)
+	m := manifest.Empty()
+	if _, err := MoveTarget(MoveOptions{
+		App: "example", Target: apps.Target{Name: "data"},
+		Source: source, Dest: dest, Vault: vault, NoBackupConfirmed: true, Manifest: m,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	err := Restore(RestoreOptions{
+		App: "example", Target: "data", Source: source, Dest: dest, Vault: vault,
+		Manifest: m, Verify: "hash",
+		Recheck: func() error { calls++; return errors.New("app is running") },
+	})
+	if err == nil {
+		t.Fatal("restore with a tripped recheck unexpectedly succeeded")
+	}
+	if calls != 1 {
+		t.Fatalf("recheck ran %d times, want exactly once before the destructive step", calls)
+	}
+	_, isLink, lerr := platform.Current().ReadLink(source)
+	if lerr != nil || !isLink {
+		t.Fatalf("a tripped recheck disturbed the link at the original path: isLink=%t, %v", isLink, lerr)
+	}
+	if !PathExists(dest) {
+		t.Fatal("a tripped recheck removed the vault copy")
+	}
+	if idx, _ := m.Find("example", "data"); idx < 0 {
+		t.Fatal("a tripped recheck removed the manifest entry")
+	}
+	if !JournalExists(vault, "example", "data") {
+		t.Fatal("a tripped recheck removed the restore journal")
+	}
+}
+
+// TestRestoreRecheckPassingCompletes verifies that a passing recheck does not
+// block the restore and runs before the original data is placed.
+func TestRestoreRecheckPassingCompletes(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "home", "data")
+	vault := filepath.Join(root, "vault")
+	dest := filepath.Join(vault, "apps", "example", "data")
+	writeSourceFixture(t, source)
+	m := manifest.Empty()
+	if _, err := MoveTarget(MoveOptions{
+		App: "example", Target: apps.Target{Name: "data"},
+		Source: source, Dest: dest, Vault: vault, NoBackupConfirmed: true, Manifest: m,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	err := Restore(RestoreOptions{
+		App: "example", Target: "data", Source: source, Dest: dest, Vault: vault,
+		Manifest: m, Verify: "hash",
+		Recheck: func() error { calls++; return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("recheck ran %d times, want exactly once", calls)
+	}
+	assertRealDirectory(t, source, "source after restore")
+	if got, rerr := os.ReadFile(filepath.Join(source, "state")); rerr != nil || string(got) != "value" {
+		t.Fatalf("restored data mismatch: %q, %v", got, rerr)
+	}
+	assertNoJournal(t, vault, "example", "data")
 }

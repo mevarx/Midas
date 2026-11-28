@@ -108,10 +108,13 @@ func (c *Ctx) cmdRestore(args []string) error {
 			Source: e.OriginalPath, Dest: e.VaultPath, Vault: vault,
 			KeepVaultCopy: *keepVault,
 			Verify:        c.Cfg.Verify,
-			Force:         *force,
 			Manifest:      m,
 			Stage:         func(stage, detail string) { c.UI.Verbosef("%s: %s", e.Target, detail) },
 			Warn:          func(f string, a ...any) { c.UI.Warnf(f, a...) },
+			// The up-front refuserunning check happened before the plan was
+			// confirmed; re-check immediately before each target's destructive
+			// transition so an app started since the last target is caught.
+			Recheck: func() error { return c.refuserunning(def, *force) },
 		})
 		if perr != nil {
 			return failf(ExitGeneral, "%v", perr)

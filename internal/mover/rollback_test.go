@@ -531,3 +531,64 @@ func TestRollbackLegacyBackupNotesMissingDirectoryMetadata(t *testing.T) {
 		t.Fatalf("legacy backup did not restore files: %q, %v", got, err)
 	}
 }
+
+// TestRollbackAfterAppRecreatesSourceRestoresVaultCopy covers the crash window
+// after the verified data was renamed into the vault: an app that recreates its
+// folder at the original path must not make rollback report "nothing to
+// restore", which would strand the vault copy with no link to it.
+func TestRollbackAfterAppRecreatesSourceRestoresVaultCopy(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "home", "data")
+	vault := filepath.Join(root, "vault")
+	dest := filepath.Join(vault, "apps", "example", "data")
+	// Simulate a same-volume move that committed the rename and crashed
+	// before the link was created: the data lives at dest, the journal is in
+	// the renaming state, and no .midas-bak exists.
+	if err := os.MkdirAll(dest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "state"), []byte("value"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := NewOperationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveJournal(vault, &Journal{
+		OperationID: id, Operation: "move", App: "example", Target: "data", State: StateRenaming,
+		Source: source, Dest: dest, Partial: dest + ".midas-partial", Bak: source + ".midas-bak",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The app recreates its folder at the original path after the crash.
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "recreated"), []byte("after-crash"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := manifest.Empty()
+	rep, err := Rollback(RollbackOptions{
+		App: "example", Target: "data", Source: source, Dest: dest, Vault: vault, Manifest: m,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.SourceUsed != "the verified vault copy" {
+		t.Fatalf("rollback used %q, want the verified vault copy", rep.SourceUsed)
+	}
+	assertRealDirectory(t, source, "source after rollback")
+	if got, rerr := os.ReadFile(filepath.Join(source, "state")); rerr != nil || string(got) != "value" {
+		t.Fatalf("rollback did not restore the vault copy to the original path: %q, %v", got, rerr)
+	}
+	if PathExists(dest) {
+		t.Fatal("rollback left the vault copy stranded at the destination")
+	}
+	if rep.KeptAside == "" {
+		t.Fatal("the app-recreated folder was not kept aside")
+	}
+	if got, rerr := os.ReadFile(filepath.Join(rep.KeptAside, "recreated")); rerr != nil || string(got) != "after-crash" {
+		t.Fatalf("the app-recreated folder was not preserved: %q, %v", got, rerr)
+	}
+	assertNoJournal(t, vault, "example", "data")
+}

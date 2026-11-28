@@ -159,9 +159,12 @@ func MoveTarget(o MoveOptions) (entry manifest.Entry, err error) {
 				}
 				return
 			}
+			// The rollback must not inherit a canceled context: a Ctrl+C
+			// that raced a failure would otherwise abort the rollback too,
+			// leaving the original in .midas-bak. Run it detached.
 			rb := RollbackOptions{
 				App: o.App, Target: o.Target.Name, Vault: o.Vault,
-				OperationID: o.OperationID, Context: o.Context,
+				OperationID: o.OperationID, Context: context.WithoutCancel(o.Context),
 				Workers: o.Workers,
 				Source:  o.Source, Dest: o.Dest, BackupSet: o.BackupSet,
 				Manifest: o.Manifest, Automatic: true,

@@ -161,6 +161,10 @@ func Rollback(o RollbackOptions) (rep *RollbackReport, returnErr error) {
 			return rep, fmt.Errorf("cannot restart interrupted rollback from %s: %w", rollbackPartial, err)
 		}
 	}
+	// Decide from the loaded journal before it is rewritten as a rollback
+	// journal below: a move journal that already committed the verified data
+	// to the vault changes which rollback source is safe.
+	moveCommitted := moveCommittedToVault(journal)
 	journal.ParentOperationID = parentOperationID
 	journal.OperationID = operationID
 	journal.Operation = "rollback"
@@ -230,7 +234,13 @@ func Rollback(o RollbackOptions) (rep *RollbackReport, returnErr error) {
 		}
 		restored = true
 
-	case prefer == "vault" || isLink || (!srcExists && destExists):
+	case prefer == "vault" || isLink || (!srcExists && destExists) ||
+		(srcExists && destExists && moveCommitted):
+		if moveCommitted {
+			rep.SourceUsed = "the verified vault copy"
+			rep.Notes = append(rep.Notes,
+				"the journal shows the verified data was already committed to the vault; the folder found at the original path is not the untouched original and was kept aside, not deleted")
+		}
 		if isLink {
 			if err := platform.Current().RemoveLink(o.Source); err != nil {
 				return rep, fmt.Errorf("remove link %q: %w", o.Source, err)
@@ -246,7 +256,9 @@ func Rollback(o RollbackOptions) (rep *RollbackReport, returnErr error) {
 		restored = true
 
 	case srcExists && !isLink:
-		// Data never left the original path.
+		// Data never left the original path. A move journal that already
+		// reached the vault commit is handled by the vault case above: a real
+		// directory here is the app recreating its folder, not the original.
 		restored = true
 
 	default:
@@ -296,6 +308,21 @@ func Rollback(o RollbackOptions) (rep *RollbackReport, returnErr error) {
 	rep.Notes = append(rep.Notes,
 		"the backup set and any vault copy were kept; Midas never deletes them here")
 	return rep, nil
+}
+
+// moveCommittedToVault reports whether the move journal proves the verified
+// data was already renamed into the vault destination. Past that commit the
+// original path can only hold a link, nothing, or a folder the app recreated;
+// it can no longer hold the untouched original.
+func moveCommittedToVault(j *Journal) bool {
+	if j == nil || j.Operation != "move" {
+		return false
+	}
+	switch j.State {
+	case StateRenaming, StateSwapping, StateLinking, StateCleanup, StateDone:
+		return true
+	}
+	return false
 }
 
 func clearOriginal(source string, isLink bool, rep *RollbackReport) error {
