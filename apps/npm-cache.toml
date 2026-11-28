@@ -1,0 +1,28 @@
+id = "npm-cache"
+name = "npm cache"
+homepage = "https://docs.npmjs.com/cli/v9/commands/npm-cache"
+description = "npm package cache (_cacache) and _npx installs"
+
+[process]
+windows = ["node.exe"]
+linux = ["node"]
+darwin = ["node"]
+cmdline_contains = ["npm"]
+
+[launch]
+command = "npm"
+
+[[target]]
+name = "cache"
+windows = "${NPM_CONFIG_CACHE:-{localappdata}/npm-cache}"
+linux = "${XDG_CACHE_HOME:-~/.cache}/npm"
+darwin = "${NPM_CONFIG_CACHE:-~/.npm}"
+kind = "dir"
+
+[backup]
+include = ["_cacache/**", "_npx/**"]
+exclude = ["_logs/**", "*.log"]
+max_file_mb = 100
+
+[notes]
+text = "npm documents the cache at %LocalAppData%\\npm-cache on Windows, ~/.npm on macOS, and $XDG_CACHE_HOME/npm (default ~/.cache/npm) on Linux; NPM_CONFIG_CACHE overrides all of them (docs.npmjs.com/cli/v9/commands/npm-cache). The cache is disposable: `npm cache verify` or deleting it is always safe, so --backup=none is a reasonable choice here. _npx holds one-off npx installs and is regenerated on demand. Nested env defaults are not expressible, so on Linux this definition follows XDG_CACHE_HOME directly; NPM_CONFIG_CACHE set alongside XDG_CACHE_HOME wins inside npm but not here — unset one of them."

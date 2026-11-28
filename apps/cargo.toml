@@ -1,0 +1,36 @@
+id = "cargo"
+name = "Cargo (Rust)"
+homepage = "https://doc.rust-lang.org/cargo/"
+description = "Rust package manager home: registry, git dependencies, installed tools"
+
+[process]
+windows = ["cargo.exe", "rustc.exe"]
+linux = ["cargo", "rustc"]
+darwin = ["cargo", "rustc"]
+cmdline_contains = ["cargo"]
+
+[launch]
+command = "cargo"
+
+[[target]]
+name = "home"
+windows = "${CARGO_HOME:-~/.cargo}"
+linux = "${CARGO_HOME:-~/.cargo}"
+darwin = "${CARGO_HOME:-~/.cargo}"
+kind = "dir"
+
+[backup]
+include = [
+  "registry/**",
+  "git/**",
+  "bin/**",
+  ".crates.toml",
+  ".crates2.json",
+  "config.toml",
+  "config",
+]
+exclude = [".package-cache", ".package-cache.lock", ".crates.lock"]
+max_file_mb = 512
+
+[notes]
+text = "CARGO_HOME defaults to ~/.cargo on every OS including Windows (doc.rust-lang.org/cargo, 'Cargo Home'). bin/ holds `cargo install`ed tools: after the move, the PATH entry (~/.cargo/bin) still resolves through the link. Registry and git checkouts can be tens of GB; they are re-creatable with `cargo fetch`, so --backup=essential or --backup=none are reasonable choices for this target."

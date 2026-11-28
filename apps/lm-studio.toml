@@ -1,0 +1,32 @@
+id = "lm-studio"
+name = "LM Studio"
+homepage = "https://lmstudio.ai"
+description = "Local LLM runtime (GGUF/MLX); the model store dominates its size"
+
+[process]
+windows = ["LM Studio.exe"]
+linux = ["lm-studio"]
+darwin = ["LM Studio"]
+cmdline_contains = ["lmstudio", "lm-studio"]
+
+[launch]
+command = "lms"
+
+[[target]]
+name = "data"
+windows = "~/.lmstudio"
+linux = "~/.lmstudio"
+darwin = "~/.lmstudio"
+kind = "dir"
+
+[backup]
+include = [
+  "config-presets/**",
+  "*.json",
+  "extensions/**",
+]
+exclude = ["logs/**", "*.log", "worker-logs/**"]
+max_file_mb = 512
+
+[notes]
+text = "LM Studio 0.3.x consolidates data under ~/.lmstudio with models in ~/.lmstudio/models (vendor docs: lmstudio.ai/docs/app/advanced/import-model). Older installs and some Flatpak builds used ~/.cache/lm-studio/models — confirm the active path at the top of the My Models tab. The models directory is user-changeable in-app (applies to future downloads only). Model blobs are re-downloadable; the essential backup covers presets, settings and extensions."

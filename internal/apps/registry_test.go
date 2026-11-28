@@ -71,6 +71,11 @@ var overrideVars = []string{
 	"CURSOR_DATA_DIR",
 	"CLINE_DIR",
 	"CONTINUE_GLOBAL_DIR",
+	"NPM_CONFIG_CACHE",
+	"PIP_CACHE_DIR",
+	"CARGO_HOME",
+	"GOMODCACHE",
+	"GOCACHE",
 	"XDG_CONFIG_HOME",
 	"XDG_DATA_HOME",
 	"XDG_CACHE_HOME",
@@ -185,6 +190,32 @@ var goldenPaths = map[string]map[string][3]string{
 	},
 	"continue": {
 		"data": {".continue", ".continue", ".continue"},
+	},
+	"claude-desktop": {
+		// The desktop app uses the Electron appdata dir; there is no
+		// official Linux build.
+		"data": {"AppData/Roaming/Claude", "Library/Application Support/Claude", ""},
+	},
+	"ollama": {
+		// The Linux server install runs as a dedicated ollama user
+		// outside the user's home, so it is not defined there.
+		"data": {".ollama", ".ollama", ""},
+	},
+	"lm-studio": {
+		"data": {".lmstudio", ".lmstudio", ".lmstudio"},
+	},
+	"npm-cache": {
+		"cache": {"AppData/Local/npm-cache", ".npm", ".cache/npm"},
+	},
+	"pip-cache": {
+		"cache": {"AppData/Local/pip/cache", "Library/Caches/pip", ".cache/pip"},
+	},
+	"cargo": {
+		"home": {".cargo", ".cargo", ".cargo"},
+	},
+	"go-cache": {
+		"modcache":   {"go/pkg/mod", "go/pkg/mod", "go/pkg/mod"},
+		"buildcache": {"AppData/Local/go-build", "Library/Caches/go-build", ".cache/go-build"},
 	},
 }
 

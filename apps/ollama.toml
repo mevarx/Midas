@@ -1,0 +1,32 @@
+id = "ollama"
+name = "Ollama"
+homepage = "https://ollama.com"
+description = "Local LLM runtime; the model store is the big space consumer"
+
+[process]
+windows = ["ollama.exe", "ollama app.exe"]
+linux = ["ollama"]
+darwin = ["ollama"]
+cmdline_contains = ["ollama"]
+
+[launch]
+command = "ollama"
+
+[[target]]
+name = "data"
+windows = "~/.ollama"
+darwin = "~/.ollama"
+kind = "dir"
+
+[backup]
+include = [
+  "id_ed25519",
+  "id_ed25519.pub",
+  "history",
+  "*.json",
+]
+exclude = ["logs/**", "*.log"]
+max_file_mb = 25
+
+[notes]
+text = "Ollama stores models, keys and history in ~/.ollama on Windows and macOS. The essential backup covers keys and history only; model blobs are re-downloadable with `ollama pull`. OLLAMA_MODELS redirects ONLY the models subfolder — if it is set, the active model store is outside ~/.ollama and this definition moves just keys/history; add a local definition for the OLLAMA_MODELS path instead. On Linux the official install script runs the server as a dedicated ollama user (/usr/share/ollama/.ollama), which is outside your home and not movable from your account."

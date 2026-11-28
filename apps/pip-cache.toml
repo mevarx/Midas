@@ -1,0 +1,28 @@
+id = "pip-cache"
+name = "pip cache"
+homepage = "https://pip.pypa.io/en/stable/topics/caching/"
+description = "pip wheel and HTTP download cache"
+
+[process]
+windows = ["pip.exe", "pip3.exe"]
+linux = ["pip", "pip3"]
+darwin = ["pip", "pip3"]
+cmdline_contains = []
+
+[launch]
+command = "pip"
+
+[[target]]
+name = "cache"
+windows = "${PIP_CACHE_DIR:-{localappdata}/pip/cache}"
+linux = "${PIP_CACHE_DIR:-{xdg_cache}/pip}"
+darwin = "${PIP_CACHE_DIR:-{xdg_cache}/pip}"
+kind = "dir"
+
+[backup]
+include = ["http-v2/**", "http/**", "wheels/**"]
+exclude = ["selfcheck", "google-checks/**"]
+max_file_mb = 100
+
+[notes]
+text = "pip documents its cache at %LocalAppData%\\pip\\cache on Windows, ~/.cache/pip on Linux, and ~/Library/Caches/pip on macOS (pip.pypa.io/en/stable/topics/caching). PIP_CACHE_DIR overrides the location everywhere. The cache is disposable: `pip cache purge` or deleting it is always safe, so --backup=none is a reasonable choice here. Nested env defaults are not expressible, so the Linux/macOS defaults are written through the {xdg_cache} token; PIP_CACHE_DIR set alongside XDG_CACHE_HOME wins inside pip but not here — unset one of them."

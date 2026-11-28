@@ -6,7 +6,7 @@ release checks complete.
 
 ## App coverage
 
-19 built-in app definitions ship. Every default path is
+26 built-in app definitions ship. Every default path is
 researched against vendor docs or path-resolution source code and pinned by
 golden tests (`TestBuiltinGoldenPaths`) that expand each target for
 Windows, macOS and Linux from any host. The evidence, popularity data and
@@ -16,7 +16,9 @@ per-app caveats live in [RESEARCH.md](RESEARCH.md).
 |---|---|---|---|---|
 | aider | ✓ | ✓ | ✓ | verified |
 | amp | ✓ | ✓ | ✓ | partial (closed source) |
+| cargo | ✓ | ✓ | ✓ | verified |
 | claude-code | ✓ | ✓ | ✓ | verified |
+| claude-desktop | ✓ | ✓ | — | verified |
 | cline | ✓ | ✓ | ✓ | verified |
 | codex | ✓ | ✓ | ✓ | verified |
 | continue | ✓ | ✓ | ✓ | verified (archived upstream) |
@@ -25,10 +27,15 @@ per-app caveats live in [RESEARCH.md](RESEARCH.md).
 | cursor | ✓ | ✓ | ✓ | verified |
 | droid | ✓ | ✓ | ✓ | partial (closed source) |
 | gemini-cli | ✓ | ✓ | ✓ | verified (sunset upstream) |
+| go-cache | ✓ | ✓ | ✓ | verified |
 | goose | ✓ | ✓ | ✓ | verified |
 | hermes | ✓ | ✓ | ✓ | verified |
 | iflow | ✓ | ✓ | ✓ | partial (Windows inferred) |
+| lm-studio | ✓ | ✓ | ✓ | verified |
+| npm-cache | ✓ | ✓ | ✓ | verified |
+| ollama | ✓ | ✓ | — | verified (Linux server runs as its own user) |
 | opencode | ✓ | ✓ | ✓ | verified |
+| pip-cache | ✓ | ✓ | ✓ | verified |
 | qwen-code | ✓ | ✓ | ✓ | verified |
 | roo-code | ✓ | ✓ | ✓ | verified (idle upstream) |
 | windsurf | ✓ | ✓ | ✓ | partial (mid-rename) |

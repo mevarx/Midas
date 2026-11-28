@@ -1,0 +1,33 @@
+id = "go-cache"
+name = "Go module and build cache"
+homepage = "https://go.dev/ref/mod"
+description = "Go module download cache and build cache"
+
+[process]
+windows = ["go.exe", "gopls.exe"]
+linux = ["go", "gopls"]
+darwin = ["go", "gopls"]
+cmdline_contains = []
+
+[launch]
+command = "go"
+
+[[target]]
+name = "modcache"
+windows = "${GOMODCACHE:-~/go/pkg/mod}"
+linux = "${GOMODCACHE:-~/go/pkg/mod}"
+darwin = "${GOMODCACHE:-~/go/pkg/mod}"
+kind = "dir"
+
+[[target]]
+name = "buildcache"
+windows = "${GOCACHE:-{localappdata}/go-build}"
+linux = "${GOCACHE:-{xdg_cache}/go-build}"
+darwin = "${GOCACHE:-{xdg_cache}/go-build}"
+kind = "dir"
+
+# No [backup] section: both caches are disposable, so the safe fallback
+# rule applies and --backup=none is the documented choice.
+
+[notes]
+text = "`go env` documents GOMODCACHE's default as $(go env GOPATH)/pkg/mod, and GOPATH defaults to ~/go on every OS; GOCACHE defaults to %LocalAppData%\\go-build on Windows, ~/.cache/go-build on Linux (XDG), and ~/Library/Caches/go-build on macOS (go.dev/ref/mod, `go help gocache`). Both caches are disposable: `go clean -modcache` and `go clean -cache`, so --backup=none is a reasonable choice. Module-cache files are stored read-only; Midas restores the original modes. The caches only save re-download and recompile time — a full backup of them buys little."

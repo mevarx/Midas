@@ -1,0 +1,50 @@
+id = "claude-desktop"
+name = "Claude Desktop"
+homepage = "https://claude.ai/download"
+description = "Anthropic's Claude desktop app (Electron)"
+
+[process]
+windows = ["claude.exe"]
+linux = []
+darwin = ["Claude", "claude"]
+# The desktop binary is claude.exe on Windows; the CLI (claude-code) is node,
+# so cmdline matching is deliberately not used here.
+cmdline_contains = []
+
+[launch]
+command = "claude"
+
+[[target]]
+name = "data"
+windows = "{appdata}/Claude"
+darwin = "{appdata}/Claude"
+kind = "dir"
+
+[backup]
+include = [
+  "claude_desktop_config.json",
+  "*.json",
+  "IndexedDB/**",
+  "Local Storage/**",
+  "Session Storage/**",
+  "databases/**",
+  "Cookies",
+  "Web Data",
+]
+exclude = [
+  "Cache/**",
+  "Code Cache/**",
+  "GPUCache/**",
+  "DawnGraphiteCache/**",
+  "DawnWebGPUCache/**",
+  "DawnCache/**",
+  "Service Worker/**",
+  "Crashpad/**",
+  "logs/**",
+  "*.log",
+  "Updates/**",
+]
+max_file_mb = 500
+
+[notes]
+text = "The MCP configuration documented for the desktop app is %APPDATA%\\Claude\\claude_desktop_config.json on Windows and ~/Library/Application Support/Claude/claude_desktop_config.json on macOS, with logs in %APPDATA%\\Claude\\logs. Packaged Windows installs may keep data under %LOCALAPPDATA%\\Claude-Data instead; if that folder exists and %APPDATA%\\Claude does not, add a local definition for it (midas apps path). There is no official Linux build. Chat history lives server-side; local state is the MCP config, cookies and IndexedDB."

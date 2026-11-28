@@ -341,7 +341,8 @@ read-only[46].
 
 19 built-ins: the 16 above plus the three pre-existing definitions
 (`claude-code`, `opencode`, `hermes`), whose Windows/macOS defaults were
-corrected against the sources cited here.
+corrected against the sources cited here. The 2026-11-29 addendum (section
+7) adds seven more — two desktop harnesses and five developer-caches.
 
 Policy decisions:
 
@@ -372,6 +373,34 @@ docs, update the table here with a citation, update `goldenPaths` in
 `go test ./internal/apps/`. Paths verified against a specific version
 should name that version in the pull request (see
 [ADDING_AN_APP.md](ADDING_AN_APP.md)).
+
+## 7. Addendum — 2026-11-29: desktop harnesses and developer caches
+
+Snapshot **2026-11-29**. Seven definitions added in this pass; all defaults
+below are pinned by `TestBuiltinGoldenPaths`.
+
+| ID | Default location (win / darwin / linux) | Confidence | Key sources |
+|---|---|---|---|
+| `claude-desktop` | `%APPDATA%\Claude` / `~/Library/Application Support/Claude` / n-a | verified | [47] — the MCP docs give `claude_desktop_config.json` in `%APPDATA%\Claude` (Windows) and `~/Library/Application Support/Claude` (macOS), logs in `%APPDATA%\Claude\logs`; Electron appdata layout inferred from the same tree. No official Linux build. Packaged Windows installs may instead use `%LOCALAPPDATA%\Claude-Data` (not vendor-documented; noted in the definition). |
+| `ollama` | `~/.ollama` / `~/.ollama` / n-a (Linux server runs as the `ollama` user, `/usr/share/ollama/.ollama`) | verified | [48] — Ollama docs and FAQ place models, keys and history in `~/.ollama` on Windows and macOS. `OLLAMA_MODELS` redirects only the `models` subfolder, so it is recorded in notes, not shipped as a path override (the redirected store can be outside the home). |
+| `lm-studio` | `~/.lmstudio` on all three OSes | verified | [49] — LM Studio docs ("Import an external model") show the 0.3.x consolidated layout with models at `~/.lmstudio/models`; pre-0.3 builds and some Flatpak builds used `~/.cache/lm-studio/models`, noted in the definition. |
+| `npm-cache` | `${NPM_CONFIG_CACHE:-%LocalAppData%\npm-cache}` / `${NPM_CONFIG_CACHE:-~/.npm}` / `${XDG_CACHE_HOME:-~/.cache}/npm` | verified | [50] — `npm cache` docs give exactly these defaults; `npm config get cache` confirms. `_cacache` is a content-addressed store, always safe to delete. |
+| `pip-cache` | `${PIP_CACHE_DIR:-%LocalAppData%\pip\cache}` / `${PIP_CACHE_DIR:-~/Library/Caches/pip}` / `${PIP_CACHE_DIR:-~/.cache/pip}` | verified | [51] — pip "caching" topic gives the OS defaults and `PIP_CACHE_DIR`. Expressed through `{localappdata}`/`{xdg_cache}` tokens; nested `XDG_CACHE_HOME` fallback is not expressible in `${VAR:-...}`, noted in the definition. |
+| `cargo` | `${CARGO_HOME:-~/.cargo}` on all three OSes | verified | [52] — the Cargo book's "Cargo Home" section fixes `~/.cargo` everywhere, including Windows. `bin/` holds `cargo install`ed tools; registry/git trees are re-creatable with `cargo fetch`. |
+| `go-cache` | modcache `${GOMODCACHE:-~/go/pkg/mod}`; buildcache `${GOCACHE:-%LocalAppData%\go-build}` / `${GOCACHE:-~/Library/Caches/go-build}` / `${GOCACHE:-~/.cache/go-build}` | verified | [53] — `go env` documentation: `GOMODCACHE` defaults to `$GOPATH/pkg/mod` with `GOPATH` defaulting to `~/go`; `GOCACHE` follows the OS cache convention (`os.UserCacheDir`). Both caches are disposable (`go clean -modcache`, `go clean -cache`). |
+
+Policy notes for this batch:
+
+- Desktop harnesses (Claude Desktop) get Electron-style include lists: the
+  state that matters (`claude_desktop_config.json`, IndexedDB, Local
+  Storage, cookies) ships in `--backup=essential`; browser-derived caches
+  (`Cache/`, `Code Cache/`, `GPUCache/`, `Service Worker/`) are excluded.
+- Developer caches (`npm-cache`, `pip-cache`, `go-cache`) are documented as
+  disposable by their vendors, so their definitions say `--backup=none` is
+  a reasonable choice; they carry a small `max_file_mb` cap (100 MB) since
+  nothing in them is irreplaceable.
+- Ollama's essential backup covers `id_ed25519`, `history` and JSON state
+  only — model blobs are re-downloadable with `ollama pull`.
 
 ## Sources
 
@@ -421,3 +450,10 @@ should name that version in the pull request (see
 [44] https://github.com/iflow-ai/iflow-cli/blob/main/README.md
 [45] https://registry.npmjs.org/@iflow-ai/iflow-cli/latest
 [46] https://github.com/continuedev/continue/discussions/6993
+[47] https://docs.claude.com/en/docs/claude-code/desktop (MCP config and log paths; claude.ai/download for the app)
+[48] https://docs.ollama.com/faq (Where are models stored?; OLLAMA_MODELS)
+[49] https://lmstudio.ai/docs/app/advanced/import-model
+[50] https://docs.npmjs.com/cli/v9/commands/npm-cache
+[51] https://pip.pypa.io/en/stable/topics/caching/
+[52] https://doc.rust-lang.org/cargo/guide/cargo-home.html
+[53] https://go.dev/ref/mod (GOMODCACHE) and `go help gocache` / `go help cache`
