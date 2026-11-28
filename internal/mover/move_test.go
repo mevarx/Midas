@@ -661,3 +661,60 @@ func TestMoveAutoRollbackRunsAfterContextCancellation(t *testing.T) {
 	}
 	assertNoJournal(t, vault, "example", "data")
 }
+
+// TestMoveCopyFailureLeavesOriginalUntouched injects a mid-write copy failure
+// through the copyFault seam — the path a Windows disk or permission failure
+// takes — and pins that the original is untouched, the partial is preserved
+// for inspection, and the vault destination is not created.
+func TestMoveCopyFailureLeavesOriginalUntouched(t *testing.T) {
+	forceCopyPath(t)
+	root := t.TempDir()
+	source := filepath.Join(root, "home", "data")
+	vault := filepath.Join(root, "vault")
+	dest := filepath.Join(vault, "apps", "example", "data")
+	writeSourceFixture(t, source)
+	sourceBytes, sourceFiles, err := Measure(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := newVerifiedBackupSet(t, source, backup.ModeFull, apps.BackupRule{})
+	faultOrig := copyFault
+	copyFault = func(dst string) error {
+		if filepath.Base(dst) == "extra" {
+			return fmt.Errorf("injected mid-write failure for %s", dst)
+		}
+		return nil
+	}
+	t.Cleanup(func() { copyFault = faultOrig })
+	m := manifest.Empty()
+	_, err = MoveTarget(MoveOptions{
+		App: "example", Target: apps.Target{Name: "data"},
+		Source: source, Dest: dest, Vault: vault, Verify: "size",
+		SourceBytes: sourceBytes, SourceFiles: sourceFiles,
+		BackupSet: set, Manifest: m,
+	})
+	if err == nil {
+		t.Fatal("move with an injected copy failure unexpectedly succeeded")
+	}
+	if !strings.Contains(err.Error(), "copy failed, original untouched") {
+		t.Fatalf("copy failure error does not state the original is untouched: %v", err)
+	}
+	// The original is byte-for-byte intact, including the file the fault hit.
+	assertRealDirectory(t, source, "source after copy failure")
+	for name, want := range map[string]string{"state": "value", "nested/extra": "more"} {
+		got, rerr := os.ReadFile(filepath.Join(source, filepath.FromSlash(name)))
+		if rerr != nil || string(got) != want {
+			t.Fatalf("original %s = %q, %v; want %q", name, got, rerr, want)
+		}
+	}
+	if PathExists(dest) {
+		t.Fatal("copy failure created the vault destination")
+	}
+	if !PathExists(dest + ".midas-partial") {
+		t.Fatal("copy failure did not preserve the partial copy for inspection")
+	}
+	assertNoJournal(t, vault, "example", "data")
+	if set.State != backup.StateRolledBack {
+		t.Fatalf("backup set state after copy failure = %q, want rolled-back", set.State)
+	}
+}

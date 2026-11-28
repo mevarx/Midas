@@ -500,6 +500,12 @@ func recreateLink(srcRoot, dstRoot, src, dst, target string, d fs.DirEntry) erro
 	return os.Symlink(linkTarget, dst)
 }
 
+// copyFault is the fault-injection seam used by tests to fail a regular-file
+// copy after its destination file was created but before any data was written,
+// simulating a mid-write disk or permission failure. A non-nil return aborts
+// the whole copy. Production never assigns it.
+var copyFault func(dst string) error
+
 func copyRegular(ctx context.Context, src, dst string, fi os.FileInfo, perm os.FileMode) (int64, error) {
 	in, err := os.Open(src)
 	if err != nil {
@@ -523,6 +529,11 @@ func copyRegular(ctx context.Context, src, dst string, fi os.FileInfo, perm os.F
 			_ = out.Close()
 		}
 	}()
+	if copyFault != nil {
+		if ferr := copyFault(dst); ferr != nil {
+			return 0, ferr
+		}
+	}
 	bufp := getCopyBuf()
 	defer putCopyBuf(bufp)
 	buf := *bufp

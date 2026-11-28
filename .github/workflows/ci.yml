@@ -31,11 +31,18 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Test (race)
-        if: runner.os != 'Windows'
         run: go test -race ./...
-      - name: Test
-        if: runner.os == 'Windows'
-        run: go test ./...
+      - name: Coverage profile
+        if: runner.os == 'Linux'
+        run: |
+          go test -race -covermode=atomic -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -1
+      - name: Upload coverage profile
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
       - name: Parse PowerShell completion
         if: runner.os == 'Windows'
         shell: pwsh
@@ -64,6 +71,8 @@ jobs:
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
       - name: Run govulncheck
         run: govulncheck ./...
+      - name: Qualification tests (release gate, tests-only)
+        run: python3 scripts/release_gate.py --tests-only
 
   shell-completions:
     runs-on: ubuntu-latest
