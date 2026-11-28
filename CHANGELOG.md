@@ -4,6 +4,49 @@ Changes that affect behavior, compatibility, data safety, or recovery are
 recorded here. Release notes are generated from the changelog and reviewed
 before publication.
 
+## 0.1.1
+
+Bug fixes, seven new app definitions and CLI usability work. No migration
+steps: existing vaults, manifests and journals load unchanged.
+
+### Fixed
+
+- Cross-volume moves were rejected by manifest and journal validation: an
+  inline `filepath.Rel` check treated its error (which fires for paths on
+  different drives) as "overlaps" and failed closed. A vault on another
+  drive — the primary use case — now validates correctly; true containment
+  is still rejected, and unexpected Rel errors remain fail-closed.
+  Regression tests cover manifest validation and journal recovery.
+- Windows: the `mklink` junction fallback now long-path-enables its target,
+  so destinations longer than 260 characters no longer fail where the
+  `fsutil` path succeeded.
+- Windows: console close, logoff and shutdown now trigger the rollback
+  handler (they arrive as SIGTERM; only SIGINT was notified before).
+
+### Added
+
+- Seven new built-in app definitions: Claude Desktop, Ollama, LM Studio,
+  and the developer caches npm, pip, Cargo and Go (module and build cache).
+  Golden-path tests pin every target per OS.
+- `midas move --all` moves every installed, not-yet-moved app in one run.
+- Per-command `--help` for every subcommand; `list`, `plan`, `move` and
+  `analyze` accept app-name filters; `analyze` is documented as an alias of
+  `plan`.
+- `midas status` is now strictly read-only: it no longer creates the vault
+  directory or acquires the vault lock when the vault is missing.
+
+### Changed
+
+- A lexical overlap guard (`platform.PathInside`/`PathOverlaps`) replaces
+  the scattered inline path-containment checks in manifest, journal and
+  move-target validation, with explicit cross-volume handling.
+- Copy-buffer pooling, case-collision detection and same-file checks moved
+  into a shared `internal/fileutil` package used by the mover and the
+  backup set creator.
+- Long functions (`moveOneApp`, `cmdDoctor`, `MoveTarget`) decomposed into
+  single-purpose helpers; behavior unchanged, covered by the existing
+  suite.
+
 ## 0.1.0
 
 First public release.
