@@ -235,8 +235,7 @@ func (m *Manifest) validate(vault string) error {
 				return fmt.Errorf("entry %s has a vault directory that is not a real directory", key)
 			}
 		}
-		rel, err := filepath.Rel(root, e.OriginalPath)
-		if err != nil || rel == "." || rel != ".." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if platform.PathInside(e.OriginalPath, root) {
 			return fmt.Errorf("entry %s original path overlaps the vault", key)
 		}
 	}

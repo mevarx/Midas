@@ -146,7 +146,7 @@ func setMountPoint(link, target string) error {
 }
 
 func junctionViaCmd(link, target string) error {
-	cmd := fmt.Sprintf(`mklink /J "%s" "%s"`, longPath(link), filepath.Clean(target))
+	cmd := fmt.Sprintf(`mklink /J "%s" "%s"`, longPath(link), longPath(target))
 	out, err := runCmd("cmd", "/c", cmd)
 	if err != nil {
 		return fmt.Errorf("mklink /J: %v: %s", err, strings.TrimSpace(out))

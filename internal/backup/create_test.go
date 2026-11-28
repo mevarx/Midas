@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mevarx/Midas/internal/fileutil"
 	"github.com/mevarx/Midas/internal/manifest"
 )
 
@@ -70,19 +71,19 @@ func TestCreateDiscardsSetWhenSourceChangesDuringCopy(t *testing.T) {
 // filesystem holding both names.
 func TestCheckCaseCollisionDirectoryVsDirectory(t *testing.T) {
 	seen := make(map[string]string)
-	if err := checkCaseCollision(seen, "Foo"); err != nil {
+	if err := fileutil.CheckCaseCollision(seen, "Foo"); err != nil {
 		t.Fatalf("first registration failed: %v", err)
 	}
-	err := checkCaseCollision(seen, "foo")
+	err := fileutil.CheckCaseCollision(seen, "foo")
 	if err == nil {
 		t.Fatal("directory-vs-directory case collision was not detected")
 	}
-	for _, want := range []string{`"Foo"`, `"foo"`, "differ only by case"} {
+	for _, want := range []string{`"Foo"`, `"foo"`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("collision error %q does not contain %q", err, want)
 		}
 	}
-	if err := checkCaseCollision(seen, "Foo"); err != nil {
+	if err := fileutil.CheckCaseCollision(seen, "Foo"); err != nil {
 		t.Fatalf("repeated identical path was rejected: %v", err)
 	}
 }
@@ -91,27 +92,27 @@ func TestCheckCaseCollisionDirectoryVsDirectory(t *testing.T) {
 // the same key.
 func TestCheckCaseCollisionLinkVsFile(t *testing.T) {
 	seen := make(map[string]string)
-	if err := checkCaseCollision(seen, "Link"); err != nil {
+	if err := fileutil.CheckCaseCollision(seen, "Link"); err != nil {
 		t.Fatalf("first registration failed: %v", err)
 	}
-	if err := checkCaseCollision(seen, "link"); err == nil {
+	if err := fileutil.CheckCaseCollision(seen, "link"); err == nil {
 		t.Fatal("link-vs-file case collision was not detected")
 	}
 }
 
 func TestCheckCaseCollisionNestedPaths(t *testing.T) {
 	seen := make(map[string]string)
-	if err := checkCaseCollision(seen, "dir/Foo"); err != nil {
+	if err := fileutil.CheckCaseCollision(seen, "dir/Foo"); err != nil {
 		t.Fatalf("first registration failed: %v", err)
 	}
-	err := checkCaseCollision(seen, "dir/foo")
+	err := fileutil.CheckCaseCollision(seen, "dir/foo")
 	if err == nil {
 		t.Fatal("nested case collision was not detected")
 	}
 	if !strings.Contains(err.Error(), "dir/Foo") || !strings.Contains(err.Error(), "dir/foo") {
 		t.Fatalf("collision error does not name both paths: %q", err)
 	}
-	if err := checkCaseCollision(seen, "other/foo"); err != nil {
+	if err := fileutil.CheckCaseCollision(seen, "other/foo"); err != nil {
 		t.Fatalf("distinct parent directory was rejected: %v", err)
 	}
 }

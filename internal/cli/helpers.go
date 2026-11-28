@@ -188,15 +188,9 @@ func (c *Ctx) ensureBackupLocation(dir string) error {
 	return nil
 }
 
-// pathOverlaps reports whether one path is inside the other.
+// pathOverlaps reports whether one path is inside the other or they are
+// equal. The lexical rules live in platform.PathOverlaps so the manifest
+// and journal validators share them.
 func pathOverlaps(a, b string) bool {
-	return pathInside(a, b) || pathInside(b, a)
-}
-
-func pathInside(child, parent string) bool {
-	rel, err := filepath.Rel(parent, child)
-	if err != nil {
-		return false
-	}
-	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return platform.PathOverlaps(a, b)
 }

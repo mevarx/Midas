@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/mevarx/Midas/internal/platform"
@@ -331,8 +330,7 @@ func validateJournal(vault string, j *Journal, app, target string) error {
 		if !filepath.IsAbs(j.Source) || filepath.Clean(j.Source) != j.Source {
 			return errors.New("source path is not absolute and normalized")
 		}
-		rel, err := filepath.Rel(vault, j.Source)
-		if err != nil || rel == "." || rel != ".." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if platform.PathInside(j.Source, vault) {
 			return errors.New("source path overlaps the vault")
 		}
 	}

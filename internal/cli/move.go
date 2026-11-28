@@ -204,7 +204,88 @@ func (c *Ctx) moveOneApp(appID, vault string, p moveParams) (*moveSummary, error
 		backupRoot = c.Cfg.EffectiveBackupDir(vault)
 	}
 
-	// Select targets.
+	todo, err := c.selectMoveTargets(def, vault, p)
+	if err != nil {
+		return nil, err
+	}
+	if len(todo) == 0 {
+		c.UI.Infof("nothing to move for %s", def.ID)
+		return &moveSummary{App: def.ID, Mode: mode, Targets: 0}, nil
+	}
+
+	if err := c.refuserunning(def, p.force); err != nil {
+		return nil, err
+	}
+	if mode != backup.ModeNone {
+		if err := c.ensureBackupLocation(backupRoot); err != nil {
+			return nil, failf(ExitBackupFailed, "%v", err)
+		}
+	}
+
+	items, needVault, needBackup, sameVol, err := c.measureMoveSpace(def, vault, backupRoot, mode, todo)
+	if err != nil {
+		return nil, err
+	}
+	c.printMovePlan(def, vault, backupRoot, mode, rpPolicy, items, needVault, needBackup, sameVol)
+
+	if c.G.DryRun {
+		c.UI.Infof("dry run: nothing was changed")
+		return &moveSummary{App: def.ID, Mode: mode, Targets: len(items)}, nil
+	}
+
+	if mode == backup.ModeNone {
+		if !p.understood {
+			return nil, failf(ExitUsage, "--backup=none also needs --i-understand-no-backup")
+		}
+		ok, err := c.UI.ConfirmTyped("No backup will be taken. This cannot be undone if something goes wrong.", "no backup")
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, failf(ExitUsage, "confirmation did not match; nothing was changed")
+		}
+	}
+
+	ok, err := c.confirm(fmt.Sprintf("Move %d target(s) for %s?", len(items), def.ID), true)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, failf(ExitGeneral, "cancelled; nothing was changed")
+	}
+
+	createdSets, err := c.executeMove(def, vault, p, items, mode, rpPolicy)
+	if err != nil {
+		return nil, err
+	}
+	c.Logf("move complete app=%s mode=%s targets=%d", def.ID, mode, len(items))
+
+	// Retention.
+	if err := c.applyRetention(vault, createdSets); err != nil {
+		c.UI.Warnf("%v", err)
+	}
+	// The "<N>d" policy sweeps expired sets here, on a mutating run that
+	// already holds the vault lock — never from read-only commands.
+	c.sweepRetention(vault)
+	if len(createdSets) > 0 && !c.G.JSON {
+		c.UI.Infof("backups are kept until you delete them: `midas backup delete <id>`")
+	}
+	return &moveSummary{
+		App: def.ID, Mode: mode, Targets: len(items), BackupSets: setIDs(createdSets),
+	}, nil
+}
+
+type movePlanItem struct {
+	target    targetInfo
+	bytes     uint64
+	files     int
+	copyBytes uint64
+	backupEst backup.Estimate
+}
+
+// selectMoveTargets resolves and filters the app's targets, reporting
+// (but not failing on) targets that are already moved, missing or broken.
+func (c *Ctx) selectMoveTargets(def *apps.Definition, vault string, p moveParams) ([]targetInfo, error) {
 	resolved, err := resolveTargets(def, vault)
 	if err != nil {
 		return nil, err
@@ -240,43 +321,30 @@ func (c *Ctx) moveOneApp(appID, vault string, p moveParams) (*moveSummary, error
 			todo = append(todo, t)
 		}
 	}
-	if len(todo) == 0 {
-		c.UI.Infof("nothing to move for %s", def.ID)
-		return &moveSummary{App: def.ID, Mode: mode, Targets: 0}, nil
-	}
+	return todo, nil
+}
 
-	if err := c.refuserunning(def, p.force); err != nil {
-		return nil, err
-	}
-	if mode != backup.ModeNone {
-		if err := c.ensureBackupLocation(backupRoot); err != nil {
-			return nil, failf(ExitBackupFailed, "%v", err)
-		}
-	}
-
+// measureMoveSpace measures every pending target and verifies that the
+// vault and backup locations have room for the copy and the backup
+// (with a 10% margin). It returns the plan items and the aggregate needs.
+func (c *Ctx) measureMoveSpace(def *apps.Definition, vault, backupRoot, mode string, todo []targetInfo) (items []movePlanItem, needVault, needBackup uint64, sameVol bool, err error) {
 	// Pre-flight: sizes and space.
-	type planItem struct {
-		target    targetInfo
-		bytes     uint64
-		files     int
-		copyBytes uint64
-		backupEst backup.Estimate
-	}
-	items := make([]planItem, 0, len(todo))
+
+	items = make([]movePlanItem, 0, len(todo))
 	var copyBytes, backupBytes uint64
 	rule := def.EffectiveBackupRule()
 	for _, t := range todo {
 		b, f, err := mover.Measure(t.Source)
 		if err != nil {
-			return nil, err
+			return nil, 0, 0, false, err
 		}
-		it := planItem{target: t, bytes: b, files: f}
+		it := movePlanItem{target: t, bytes: b, files: f}
 		if mode == backup.ModeFull {
 			it.backupEst = backup.Estimate{Bytes: int64(b), Files: f}
 		} else if mode == backup.ModeEssential {
 			est, err := backup.EstimateBackup(t.Source, mode, rule)
 			if err != nil {
-				return nil, err
+				return nil, 0, 0, false, err
 			}
 			it.backupEst = est
 		}
@@ -296,18 +364,20 @@ func (c *Ctx) moveOneApp(appID, vault string, p moveParams) (*moveSummary, error
 
 	vaultFree, err := platform.Current().FreeSpace(vault)
 	if err != nil {
-		return nil, failf(ExitVaultUnreach, "cannot read free space on the vault: %v", err)
+		return nil, 0, 0, false, failf(ExitVaultUnreach, "cannot read free space on the vault: %v", err)
 	}
 	backupFree, err := platform.Current().FreeSpace(backupRoot)
 	if err != nil {
 		if mode != backup.ModeNone {
-			return nil, failf(ExitBackupFailed, "cannot read free space on the backup location: %v", err)
+			return nil, 0, 0, false, failf(ExitBackupFailed, "cannot read free space on the backup location: %v", err)
 		}
 		backupFree = 0
 	}
-	sameVol, _ := mover.SameVolume(vault, backupRoot)
-	needVault := copyBytes + copyBytes/10
-	needBackup := backupBytes + backupBytes/10
+	var sameVolErr error
+	sameVol, sameVolErr = mover.SameVolume(vault, backupRoot)
+	_ = sameVolErr
+	needVault = copyBytes + copyBytes/10
+	needBackup = backupBytes + backupBytes/10
 	if mode == backup.ModeNone {
 		needBackup = 0
 	}
@@ -327,9 +397,13 @@ func (c *Ctx) moveOneApp(appID, vault string, p moveParams) (*moveSummary, error
 		}
 	}
 	if len(missing) > 0 {
-		return nil, failf(ExitNoSpace, "not enough space: %s.\nUse --backup-dir on another drive, or deliberately choose --backup=essential (never silently downgraded).", strings.Join(missing, "; "))
+		return nil, 0, 0, false, failf(ExitNoSpace, "not enough space: %s.\nUse --backup-dir on another drive, or deliberately choose --backup=essential (never silently downgraded).", strings.Join(missing, "; "))
 	}
+	return items, needVault, needBackup, sameVol, nil
+}
 
+// printMovePlan renders the human-readable move plan.
+func (c *Ctx) printMovePlan(def *apps.Definition, vault, backupRoot, mode, rpPolicy string, items []movePlanItem, needVault, needBackup uint64, sameVol bool) {
 	// Print the plan.
 	c.UI.Infof("Move plan for %s (%s)", def.Name, def.ID)
 	for _, it := range items {
@@ -362,34 +436,13 @@ func (c *Ctx) moveOneApp(appID, vault string, p moveParams) (*moveSummary, error
 	}
 	c.UI.Infof("  restore point: %s", rpPolicy)
 	c.UI.Infof("  retention: %s", c.Cfg.BackupRetention)
+}
 
-	if c.G.DryRun {
-		c.UI.Infof("dry run: nothing was changed")
-		return &moveSummary{App: def.ID, Mode: mode, Targets: len(items)}, nil
-	}
-
-	if mode == backup.ModeNone {
-		if !p.understood {
-			return nil, failf(ExitUsage, "--backup=none also needs --i-understand-no-backup")
-		}
-		ok, err := c.UI.ConfirmTyped("No backup will be taken. This cannot be undone if something goes wrong.", "no backup")
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, failf(ExitUsage, "confirmation did not match; nothing was changed")
-		}
-	}
-
-	ok, err := c.confirm(fmt.Sprintf("Move %d target(s) for %s?", len(items), def.ID), true)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, failf(ExitGeneral, "cancelled; nothing was changed")
-	}
-
+// executeMove creates the backup set and runs the journaled move for every
+// planned target, stopping at the first failure.
+func (c *Ctx) executeMove(def *apps.Definition, vault string, p moveParams, items []movePlanItem, mode, rpPolicy string) ([]*backup.Set, error) {
 	// The safety net: one restore-point attempt per move.
+	rule := def.EffectiveBackupRule()
 	rp, err := snapshot.Create(rpPolicy)
 	if err != nil {
 		return nil, failf(ExitBackupFailed, "%v", err)
@@ -493,22 +546,7 @@ func (c *Ctx) moveOneApp(appID, vault string, p moveParams) (*moveSummary, error
 		}
 		c.UI.Successf("%s/%s moved: %s -> %s", def.ID, it.target.Name, entry.OriginalPath, entry.VaultPath)
 	}
-
-	c.Logf("move complete app=%s mode=%s targets=%d", def.ID, mode, len(items))
-
-	// Retention.
-	if err := c.applyRetention(vault, createdSets); err != nil {
-		c.UI.Warnf("%v", err)
-	}
-	// The "<N>d" policy sweeps expired sets here, on a mutating run that
-	// already holds the vault lock — never from read-only commands.
-	c.sweepRetention(vault)
-	if len(createdSets) > 0 && !c.G.JSON {
-		c.UI.Infof("backups are kept until you delete them: `midas backup delete <id>`")
-	}
-	return &moveSummary{
-		App: def.ID, Mode: mode, Targets: len(items), BackupSets: setIDs(createdSets),
-	}, nil
+	return createdSets, nil
 }
 
 func setIDs(sets []*backup.Set) []string {

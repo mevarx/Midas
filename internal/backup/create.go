@@ -11,10 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/mevarx/Midas/internal/apps"
+	"github.com/mevarx/Midas/internal/fileutil"
 	"github.com/mevarx/Midas/internal/manifest"
 	"github.com/mevarx/Midas/internal/platform"
 )
@@ -41,28 +41,6 @@ type Estimate struct {
 	Files        int
 	SkippedFiles int
 	SkippedBytes int64
-}
-
-const copyBufferSize = 1 << 20
-
-// copyBufPool recycles copy/hash buffers so a backup set with many files does
-// not churn one megabyte per file. Buffers are returned before the function
-// that took them exits, so no pool entry can alias live data.
-var copyBufPool = sync.Pool{
-	New: func() any {
-		buf := make([]byte, copyBufferSize)
-		return &buf
-	},
-}
-
-func getCopyBuf() *[]byte { return copyBufPool.Get().(*[]byte) }
-
-func putCopyBuf(buf *[]byte) {
-	if buf == nil || cap(*buf) < copyBufferSize {
-		return
-	}
-	*buf = (*buf)[:copyBufferSize]
-	copyBufPool.Put(buf)
 }
 
 // copyFileHook exists only so tests can mutate the open source between the
@@ -181,20 +159,6 @@ func (m *Manager) Create(opts CreateOptions, rp manifest.RestorePoint) (*Set, er
 	return s, nil
 }
 
-// checkCaseCollision records rel (already slash-separated) in seen and reports
-// a collision when a different source path folds to the same case-insensitive
-// key. Every entry registers — directories, links and regular files — because
-// the backup set's on-disk layout can collide whichever kind produced the name.
-// Excluded entries register too: their directories still exist in the set.
-func checkCaseCollision(seen map[string]string, rel string) error {
-	key := strings.ToLower(rel)
-	if other, ok := seen[key]; ok && other != rel {
-		return fmt.Errorf("case collision: %q and %q differ only by case", other, rel)
-	}
-	seen[key] = rel
-	return nil
-}
-
 func (m *Manager) fill(s *Set, opts CreateOptions) error {
 	src := opts.OriginalPath
 	sel := newSelector(opts.Mode, opts.Rule)
@@ -227,7 +191,7 @@ func (m *Manager) fill(s *Set, opts CreateOptions) error {
 		rel = filepath.ToSlash(rel)
 		// Register before link/dir/selector handling: a directory or a link
 		// that differs only by case would otherwise merge on disk.
-		if cerr := checkCaseCollision(seen, rel); cerr != nil {
+		if cerr := fileutil.CheckCaseCollision(seen, rel); cerr != nil {
 			return cerr
 		}
 
@@ -352,7 +316,7 @@ func copyFile(src, dst string, fi os.FileInfo) (File, int64, error) {
 	if err != nil {
 		return File{}, 0, fmt.Errorf("stat %q before backup: %w", src, err)
 	}
-	if !os.SameFile(fi, before) || before.Size() != fi.Size() || !before.ModTime().Equal(fi.ModTime()) {
+	if !fileutil.SameFileMetadata(fi, before) {
 		return File{}, 0, fmt.Errorf("source %q changed before it could be backed up", src)
 	}
 	if copyFileHook != nil {
@@ -364,8 +328,8 @@ func copyFile(src, dst string, fi os.FileInfo) (File, int64, error) {
 		return File{}, 0, fmt.Errorf("create backup copy of %q: %w", src, err)
 	}
 	h := sha256.New()
-	bufp := getCopyBuf()
-	defer putCopyBuf(bufp)
+	bufp := fileutil.GetCopyBuf()
+	defer fileutil.PutCopyBuf(bufp)
 	n, err := io.CopyBuffer(io.MultiWriter(out, h), in, *bufp)
 	if cerr := out.Close(); err == nil {
 		err = cerr
@@ -377,7 +341,7 @@ func copyFile(src, dst string, fi os.FileInfo) (File, int64, error) {
 	if err != nil {
 		return File{}, n, fmt.Errorf("stat %q after backup: %w", src, err)
 	}
-	if !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) || n != before.Size() {
+	if !fileutil.SameFileMetadata(before, after) || n != before.Size() {
 		return File{}, n, fmt.Errorf("source %q changed during backup; the set is discarded", src)
 	}
 	if err := os.Chtimes(dst, fi.ModTime(), fi.ModTime()); err != nil {
@@ -468,8 +432,8 @@ func hashFile(p string) (string, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	bufp := getCopyBuf()
-	defer putCopyBuf(bufp)
+	bufp := fileutil.GetCopyBuf()
+	defer fileutil.PutCopyBuf(bufp)
 	if _, err := io.CopyBuffer(h, f, *bufp); err != nil {
 		return "", err
 	}

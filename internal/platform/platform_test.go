@@ -3,6 +3,7 @@ package platform
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -95,5 +96,52 @@ func TestIsRealDirectoryRejectsDirectoryLink(t *testing.T) {
 	}
 	if !IsDirectoryLink(link) {
 		t.Fatal("directory link target was not recognized as a directory")
+	}
+}
+
+// TestPathInsideAndOverlaps pins the lexical rules of the vault-overlap
+// guard shared by move, plan, manifest and journal validation.
+func TestPathInsideAndOverlaps(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		cases := []struct {
+			child, parent string
+			want          bool
+		}{
+			{`C:\v\apps\a`, `C:\v`, true},
+			{`C:\v`, `C:\v`, true}, // equal counts as inside: overlap guard refuses it
+			{`C:\V\APPS`, `c:\v`, true},
+			{`C:\v\..`, `C:\v`, false},
+			{`C:\other\a`, `C:\v`, false},
+			// Cross-volume: Midas's primary layout (vault on another
+			// drive) must never read as overlapping.
+			{`D:\vault\apps\a`, `C:\v`, false},
+			{`C:\v`, `D:\vault`, false},
+			{`\\server\share\a`, `C:\v`, false},
+		}
+		for _, tc := range cases {
+			if got := PathInside(tc.child, tc.parent); got != tc.want {
+				t.Errorf("PathInside(%q, %q) = %t, want %t", tc.child, tc.parent, got, tc.want)
+			}
+		}
+		if !PathOverlaps(`C:\v`, `C:\v\apps\a`) {
+			t.Error("PathOverlaps did not detect parent inside child")
+		}
+		if PathOverlaps(`C:\v\a`, `D:\v\a`) {
+			t.Error("PathOverlaps flagged cross-volume paths")
+		}
+		return
+	}
+	// POSIX: no volume names; plain nesting rules.
+	if !PathInside("/v/apps/a", "/v") || !PathInside("/v", "/v") {
+		t.Error("nested or equal paths were not inside")
+	}
+	if PathInside("/v/..", "/v") || PathInside("/other/a", "/v") {
+		t.Error("escaping or unrelated paths reported inside")
+	}
+	if !PathOverlaps("/v/a", "/v/a/b") || !PathOverlaps("/v/a", "/v/a") {
+		t.Error("PathOverlaps missed nesting or equality")
+	}
+	if PathOverlaps("/v/a", "/v/b") {
+		t.Error("PathOverlaps flagged sibling paths")
 	}
 }

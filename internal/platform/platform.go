@@ -220,6 +220,36 @@ func SamePath(a, b string) bool {
 	return a == b
 }
 
+// PathInside lexically reports whether child sits inside parent or is the
+// same path. Both paths are cleaned first and compared with the OS's case
+// rules (filepath.Rel folds case on Windows). Paths on different Windows
+// volumes can never nest, so they report false — this is what keeps a
+// cross-drive vault from being rejected as overlapping its originals. A
+// relative path that cannot be related to parent fails closed (true),
+// because the guard callers use this to refuse unsafe moves.
+func PathInside(child, parent string) bool {
+	child, parent = filepath.Clean(child), filepath.Clean(parent)
+	if SamePath(child, parent) {
+		return true
+	}
+	if vol := filepath.VolumeName(child); vol != "" && !strings.EqualFold(vol, filepath.VolumeName(parent)) {
+		return false
+	}
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// PathOverlaps lexically reports whether two paths are equal or one is
+// inside the other. It is the vault-overlap guard used by move, plan,
+// manifest and journal validation; see PathInside for the volume and
+// error rules.
+func PathOverlaps(a, b string) bool {
+	return PathInside(a, b) || PathInside(b, a)
+}
+
 // IsVolumeRoot reports whether p is a filesystem root.
 func IsVolumeRoot(p string) bool {
 	clean := filepath.Clean(p)

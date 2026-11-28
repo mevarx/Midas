@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mevarx/Midas/internal/fileutil"
 	"github.com/mevarx/Midas/internal/platform"
 )
 
@@ -51,28 +52,6 @@ type copyTask struct {
 	dest   string
 	info   os.FileInfo
 	perm   os.FileMode
-}
-
-const copyBufSize = 1 << 20
-
-// copyBufPool recycles copy/hash buffers so a tree of many files does not
-// churn one megabyte per file. Buffers are returned before the function that
-// took them exits, so no pool entry can alias live data.
-var copyBufPool = sync.Pool{
-	New: func() any {
-		buf := make([]byte, copyBufSize)
-		return &buf
-	},
-}
-
-func getCopyBuf() *[]byte { return copyBufPool.Get().(*[]byte) }
-
-func putCopyBuf(buf *[]byte) {
-	if buf == nil || cap(*buf) < copyBufSize {
-		return
-	}
-	*buf = (*buf)[:copyBufSize]
-	copyBufPool.Put(buf)
 }
 
 // CopyTree copies src to dst, preserving structure, modes, file and directory
@@ -143,7 +122,7 @@ func CopyTree(src, dst string, opts CopyOptions) (Stats, error) {
 		target := filepath.Join(dst, rel)
 		// Register before any type handling so a name that differs only by
 		// case can never silently merge into the tree being built.
-		if cerr := checkCaseCollision(seen, rel); cerr != nil {
+		if cerr := fileutil.CheckCaseCollision(seen, rel); cerr != nil {
 			return cerr
 		}
 
@@ -214,21 +193,6 @@ func CopyTree(src, dst string, opts CopyOptions) (Stats, error) {
 		return st, terr
 	}
 	return st, nil
-}
-
-// checkCaseCollision records rel in seen and reports a collision when a
-// different source path already folded to the same case-insensitive key.
-// Every entry type is registered (directories, links, regular files) because
-// each creates a destination name. Repeating the exact same path is allowed:
-// rebuilds revisit identical entries.
-func checkCaseCollision(seen map[string]string, rel string) error {
-	slash := filepath.ToSlash(rel)
-	key := strings.ToLower(slash)
-	if other, ok := seen[key]; ok && other != slash {
-		return fmt.Errorf("case collision between %q and %q; original untouched; partial preserved", other, slash)
-	}
-	seen[key] = slash
-	return nil
 }
 
 // dirTime is a destination directory whose source mtime must be restored once
@@ -516,7 +480,7 @@ func copyRegular(ctx context.Context, src, dst string, fi os.FileInfo, perm os.F
 	if err != nil {
 		return 0, fmt.Errorf("stat %q before copy: %w", src, err)
 	}
-	if !os.SameFile(fi, before) || before.Size() != fi.Size() || !before.ModTime().Equal(fi.ModTime()) {
+	if !fileutil.SameFileMetadata(fi, before) {
 		return 0, fmt.Errorf("source %q changed before it could be copied", src)
 	}
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
@@ -534,8 +498,8 @@ func copyRegular(ctx context.Context, src, dst string, fi os.FileInfo, perm os.F
 			return 0, ferr
 		}
 	}
-	bufp := getCopyBuf()
-	defer putCopyBuf(bufp)
+	bufp := fileutil.GetCopyBuf()
+	defer fileutil.PutCopyBuf(bufp)
 	buf := *bufp
 	var n int64
 	for {
@@ -574,7 +538,7 @@ func copyRegular(ctx context.Context, src, dst string, fi os.FileInfo, perm os.F
 	if err != nil {
 		return n, fmt.Errorf("stat %q after copy: %w", src, err)
 	}
-	if !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) || n != before.Size() {
+	if !fileutil.SameFileMetadata(before, after) || n != before.Size() {
 		return n, fmt.Errorf("source %q changed during copy; the incomplete destination was preserved", src)
 	}
 	if err := os.Chtimes(dst, fi.ModTime(), fi.ModTime()); err != nil {
@@ -875,8 +839,8 @@ func hashFileContext(ctx context.Context, p string) (string, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	bufp := getCopyBuf()
-	defer putCopyBuf(bufp)
+	bufp := fileutil.GetCopyBuf()
+	defer fileutil.PutCopyBuf(bufp)
 	buf := *bufp
 	for {
 		select {

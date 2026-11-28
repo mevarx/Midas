@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/mevarx/Midas/internal/platform"
@@ -56,5 +57,33 @@ func TestLoadRejectsUnknownRecoveryMetadataFields(t *testing.T) {
 	got, err := os.ReadFile(Path(vault))
 	if err != nil || string(got) != string(data) {
 		t.Fatalf("unknown metadata was not preserved: %q, %v", got, err)
+	}
+}
+
+// A cross-volume vault is Midas's primary layout (free up C: by moving to
+// D:). filepath.Rel cannot relate two drive letters and the old inline
+// check misread that error as "original path overlaps the vault",
+// rejecting every legitimate cross-drive manifest.
+func TestValidateAcceptsCrossVolumeOriginalPath(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("drive-letter volumes exist only on Windows")
+	}
+	m := &Manifest{
+		Schema: SchemaVersion,
+		Entries: []Entry{{
+			App:          "app",
+			Target:       "config",
+			OriginalPath: `C:\Users\tester\.claude`,
+			VaultPath:    `D:\vault\apps\app\config`,
+		}},
+	}
+	if err := m.validate(`D:\vault`); err != nil {
+		t.Fatalf("cross-volume manifest rejected: %v", err)
+	}
+	// The guard still refuses an original nested inside the vault on the
+	// same volume.
+	m.Entries[0].OriginalPath = `D:\vault\apps\app\config\stolen`
+	if err := m.validate(`D:\vault`); err == nil {
+		t.Fatal("original path inside the vault was accepted")
 	}
 }

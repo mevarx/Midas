@@ -16,6 +16,10 @@ import (
 	"github.com/mevarx/Midas/internal/platform"
 )
 
+// findingFunc records one doctor finding; non-info findings are also copied
+// into the report's Issues list.
+type findingFunc func(code, severity, app, target, path, message, next string)
+
 func (c *Ctx) cmdDoctor(args []string) error {
 	fs := c.newFlagSet("doctor", "doctor [--repair | --report-only]")
 	vaultF, cfgF, dry, yes, jsonF, verbose := c.addGlobal(fs)
@@ -56,7 +60,7 @@ func (c *Ctx) cmdDoctor(args []string) error {
 	}
 
 	report := DoctorReport{Findings: []DoctorFinding{}, Operations: []RecoveryOperation{}, Issues: []string{}}
-	add := func(code, severity, app, target, path, message, next string) {
+	add := findingFunc(func(code, severity, app, target, path, message, next string) {
 		report.Findings = append(report.Findings, DoctorFinding{
 			Code: code, Severity: severity, App: app, Target: target,
 			Path: path, Message: message, RecommendedAction: next,
@@ -64,13 +68,53 @@ func (c *Ctx) cmdDoctor(args []string) error {
 		if severity != "info" {
 			report.Issues = append(report.Issues, message)
 		}
-	}
+	})
 	if fi, err := os.Stat(vault); err != nil || !fi.IsDir() {
 		return failf(ExitUnhealthy, "vault %q is not reachable (is the drive mounted?)", vault)
 	}
 
 	manifestPath := filepath.Join(vault, ".midas", "manifest.json")
 	lockPath := filepath.Join(vault, ".midas", "LOCK")
+	doctorVaultLock(lockPath, add)
+	m := c.doctorManifest(vault, manifestPath, *repair, add)
+	c.doctorMovedTargets(m, appFilter, *repair, add)
+	journals, corruptJournals, scanErr := mover.ScanJournals(vault)
+	if scanErr != nil {
+		add("journal.scan_failed", "critical", "", "", filepath.Join(vault, ".midas", "journal"), "journal directory cannot be inspected: "+scanErr.Error(), "restore vault access; do not start another operation")
+	}
+	for _, path := range corruptJournals {
+		add("journal.corrupt", "critical", "", "", path, "journal is unreadable or fails schema, state, identity, or path validation; it was preserved", "preserve the journal and compare it with filesystem state before recovery")
+	}
+
+	backupByID := c.doctorBackupSets(vault, m, *repair, add)
+	journalByTarget := c.doctorJournals(vault, journals, m, backupByID, appFilter, &report, add)
+	c.doctorOrphans(vault, journalByTarget, appFilter, *repair, add)
+	for _, j := range journals {
+		if appFilter != "" && j.App != appFilter {
+			continue
+		}
+		if _, entry := m.Find(j.App, j.Target); entry == nil {
+			add("operation.filesystem_mismatch", "error", j.App, j.Target, mover.JournalPath(vault, j.App, j.Target), "journal has no matching manifest entry", "reconcile the journal and filesystem manually; automatic resume is unavailable for this state")
+		}
+	}
+
+	report.OK = !hasUnhealthyFinding(report.Findings)
+
+	c.renderDoctorReport(&report, *repair) // A repair run is a mutating, maintenance action that already holds the
+	// vault lock; the "<N>d" backup-retention sweep belongs here, not in
+	// read-only commands.
+	if *repair && !c.G.DryRun && report.OK {
+		c.sweepRetention(vault)
+	}
+	if !report.OK {
+		return silent(failf(ExitUnhealthy, "%d unhealthy finding(s)", unhealthyCount(report.Findings)))
+	}
+	return nil
+}
+
+// doctorVaultLock reports whether the vault lock file is live-held, stale,
+// or unreadable.
+func doctorVaultLock(lockPath string, add findingFunc) {
 	if holder, holderErr := platform.ReadLockHolder(lockPath); holderErr == nil {
 		hostname, _ := os.Hostname()
 		sameHost := holder.Hostname == "" || platform.EnvKeysEqual(holder.Hostname, hostname)
@@ -90,6 +134,11 @@ func (c *Ctx) cmdDoctor(args []string) error {
 	} else if !errors.Is(holderErr, os.ErrNotExist) {
 		add("lock.vault_unreadable", "warning", "", "", lockPath, "vault lock metadata is unreadable: "+holderErr.Error(), "inspect the lock file and remove it only if no Midas operation is running")
 	}
+}
+
+// doctorManifest loads the manifest, reconstructing or repairing it when it
+// is missing or invalid. It always returns a usable manifest.
+func (c *Ctx) doctorManifest(vault, manifestPath string, repair bool, add findingFunc) *manifest.Manifest {
 	_, statErr := os.Lstat(manifestPath)
 	manifestMissing := errors.Is(statErr, os.ErrNotExist)
 	m, manifestErr := manifest.Load(vault)
@@ -100,7 +149,7 @@ func (c *Ctx) cmdDoctor(args []string) error {
 		rebuilt, rebuildErr := rebuildManifest(vault)
 		canRebuild := rebuildErr == nil && rebuilt != nil
 		if canRebuild && len(rebuilt.Entries) > 0 {
-			if *repair && !c.G.DryRun {
+			if repair && !c.G.DryRun {
 				c.UI.Infof("repair plan: rebuild %s from validated links that resolve inside the vault", manifestPath)
 				if err := rebuilt.Save(vault); err != nil {
 					add("manifest.rebuild_failed", "critical", "", "", manifestPath, "manifest rebuild failed: "+err.Error(), "preserve the manifest and inspect the vault before retrying")
@@ -129,8 +178,19 @@ func (c *Ctx) cmdDoctor(args []string) error {
 		m = manifest.Empty()
 	}
 
-	// Moved targets are always inspected first; repairs re-check these
-	// preconditions immediately before creating a link.
+	if m == nil {
+		m = manifest.Empty()
+	}
+	return m
+}
+
+// doctorMovedTargets health-checks every recorded move and reports broken
+// links; with --repair it recreates a missing link when the vault copy is
+// intact and the original is gone.
+//
+// Moved targets are always inspected first; repairs re-check these
+// preconditions immediately before creating a link.
+func (c *Ctx) doctorMovedTargets(m *manifest.Manifest, appFilter string, repair bool, add findingFunc) {
 	for i := range m.Entries {
 		e := &m.Entries[i]
 		if appFilter != "" && e.App != appFilter {
@@ -153,7 +213,7 @@ func (c *Ctx) cmdDoctor(args []string) error {
 		case !destExists:
 			code, message, next = "destination.unavailable", fmt.Sprintf("vault destination %s is unavailable", e.VaultPath), "check whether the vault drive is mounted and do not recreate or remove the original"
 		}
-		if repairable && *repair && !c.G.DryRun {
+		if repairable && repair && !c.G.DryRun {
 			c.UI.Infof("repair plan: create link %s -> %s (no source directory will be overwritten)", e.OriginalPath, e.VaultPath)
 			if !mover.PathExists(e.OriginalPath) && mover.DirExists(e.VaultPath) {
 				if err := platform.Current().CreateLink(e.OriginalPath, e.VaultPath); err == nil {
@@ -168,15 +228,12 @@ func (c *Ctx) cmdDoctor(args []string) error {
 		}
 		add(code, "error", e.App, e.Target, e.OriginalPath, message, next)
 	}
+}
 
-	journals, corruptJournals, scanErr := mover.ScanJournals(vault)
-	if scanErr != nil {
-		add("journal.scan_failed", "critical", "", "", filepath.Join(vault, ".midas", "journal"), "journal directory cannot be inspected: "+scanErr.Error(), "restore vault access; do not start another operation")
-	}
-	for _, path := range corruptJournals {
-		add("journal.corrupt", "critical", "", "", path, "journal is unreadable or fails schema, state, identity, or path validation; it was preserved", "preserve the journal and compare it with filesystem state before recovery")
-	}
-
+// doctorBackupSets inspects every backup set: its recorded state, its
+// operation lock, the manifest references to it, and unreferenced sets. It
+// returns the sets by ID for the journal inspection.
+func (c *Ctx) doctorBackupSets(vault string, m *manifest.Manifest, repair bool, add findingFunc) map[string]*backup.Set {
 	mgr := c.backupManager(vault)
 	sets, listErr := mgr.List("")
 	if listErr != nil {
@@ -198,7 +255,7 @@ func (c *Ctx) cmdDoctor(args []string) error {
 			lock, lerr := s.Lock()
 			if lerr == nil && lock.PID != 0 && !platform.Current().IsProcessAlive(lock.PID) {
 				add("lock.stale", "warning", s.App, s.Target, s.LockPath(), fmt.Sprintf("operation lock belongs to inactive pid %d", lock.PID), "run `midas doctor --repair` to remove the lock after revalidation")
-				if *repair && !c.G.DryRun {
+				if repair && !c.G.DryRun {
 					c.UI.Infof("repair plan: remove stale lock %s", s.LockPath())
 					current, currentErr := s.Lock()
 					lockInfo, statErr := os.Lstat(s.LockPath())
@@ -238,6 +295,12 @@ func (c *Ctx) cmdDoctor(args []string) error {
 		}
 	}
 
+	return backupByID
+}
+
+// doctorJournals turns every scan result into findings and a recovery
+// operation, and indexes the journals by app/target for the orphan checks.
+func (c *Ctx) doctorJournals(vault string, journals []*mover.Journal, m *manifest.Manifest, backupByID map[string]*backup.Set, appFilter string, report *DoctorReport, add findingFunc) map[string]*mover.Journal {
 	journalByTarget := make(map[string]*mover.Journal, len(journals))
 	for _, j := range journals {
 		if appFilter != "" && j.App != appFilter {
@@ -262,6 +325,13 @@ func (c *Ctx) cmdDoctor(args []string) error {
 		}
 	}
 
+	return journalByTarget
+}
+
+// doctorOrphans walks the known app targets and the vault apps tree for
+// partial directories, ownership markers and original backups that no
+// journal accounts for.
+func (c *Ctx) doctorOrphans(vault string, journalByTarget map[string]*mover.Journal, appFilter string, repair bool, add findingFunc) {
 	defs, defsErr := apps.All()
 	if defsErr != nil {
 		add("apps.scan_failed", "error", "", "", "", "app definitions cannot be inspected: "+defsErr.Error(), "fix the app definitions before attempting repair")
@@ -285,7 +355,7 @@ func (c *Ctx) cmdDoctor(args []string) error {
 					}
 					if !mover.PathExists(partial) && mover.PathExists(partial+".midas-owner.json") && journalByTarget[key] == nil {
 						marker := partial + ".midas-owner.json"
-						if *repair && !c.G.DryRun {
+						if repair && !c.G.DryRun {
 							c.UI.Infof("repair plan: remove stale ownership metadata %s (no data path is touched)", marker)
 							// Revalidate immediately before removing anything:
 							// the partial path and its journal must still be absent.
@@ -332,29 +402,10 @@ func (c *Ctx) cmdDoctor(args []string) error {
 			return nil
 		})
 	}
+}
 
-	for _, j := range journals {
-		if appFilter != "" && j.App != appFilter {
-			continue
-		}
-		if _, entry := m.Find(j.App, j.Target); entry == nil {
-			add("operation.filesystem_mismatch", "error", j.App, j.Target, mover.JournalPath(vault, j.App, j.Target), "journal has no matching manifest entry", "reconcile the journal and filesystem manually; automatic resume is unavailable for this state")
-		}
-	}
-
-	for _, f := range report.Findings {
-		if f.Severity == "critical" || f.Severity == "error" {
-			report.OK = false
-			break
-		}
-	}
-	if !report.OK {
-		// zero value means false; distinguish a clean report explicitly below.
-	}
-	if !hasUnhealthyFinding(report.Findings) {
-		report.OK = true
-	}
-
+// renderDoctorReport prints the report as JSON or human-readable text.
+func (c *Ctx) renderDoctorReport(report *DoctorReport, repair bool) {
 	if c.G.JSON {
 		_ = c.UI.PrintJSON(report)
 	} else if len(report.Findings) == 0 {
@@ -371,20 +422,10 @@ func (c *Ctx) cmdDoctor(args []string) error {
 				c.UI.Infof("    next: %s", f.RecommendedAction)
 			}
 		}
-		if !*repair {
+		if !repair {
 			c.UI.Infof("no changes were made; safe repairs require the explicit `midas doctor --repair` flag")
 		}
 	}
-	// A repair run is a mutating, maintenance action that already holds the
-	// vault lock; the "<N>d" backup-retention sweep belongs here, not in
-	// read-only commands.
-	if *repair && !c.G.DryRun && report.OK {
-		c.sweepRetention(vault)
-	}
-	if !report.OK {
-		return silent(failf(ExitUnhealthy, "%d unhealthy finding(s)", unhealthyCount(report.Findings)))
-	}
-	return nil
 }
 
 func recoveryOperation(vault string, j *mover.Journal, m *manifest.Manifest, sets map[string]*backup.Set, verifyBackup bool) RecoveryOperation {
@@ -550,7 +591,7 @@ func rebuildManifest(vault string) (*manifest.Manifest, error) {
 				continue
 			}
 			link, isLink, err := platform.Current().ReadLink(src)
-			if err != nil || !isLink || !within(link, vault) {
+			if err != nil || !isLink || !platform.PathInside(link, vault) {
 				continue
 			}
 			m.Upsert(manifest.Entry{App: def.ID, Target: t.Name, OriginalPath: src, VaultPath: link, LinkType: platform.LinkType()})
@@ -558,10 +599,3 @@ func rebuildManifest(vault string) (*manifest.Manifest, error) {
 	}
 	return m, nil
 }
-
-func within(child, parent string) bool {
-	rel, err := filepath.Rel(parent, child)
-	return err == nil && (rel == "." || rel != ".." && !filepath.IsAbs(rel) && !hasDotDotPrefix(rel))
-}
-
-func hasDotDotPrefix(rel string) bool { return len(rel) >= 2 && rel[0] == '.' && rel[1] == '.' }

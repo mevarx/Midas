@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -260,4 +261,37 @@ func seedLink(t *testing.T, source, dest string) {
 	if err := platform.Current().CreateLink(source, dest); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// validateJournal must accept a source on a different drive from the vault:
+// filepath.Rel errors across drive letters and the old inline check treated
+// that error as "source path overlaps the vault".
+func TestValidateJournalAcceptsCrossVolumeSource(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("drive-letter volumes exist only on Windows")
+	}
+	j := &Journal{
+		Schema:    1,
+		Operation: "move", App: "app", Target: "t", State: StateCopying,
+		OperationID: validTestOperationID(),
+		Source:      `C:\Users\tester\.claude`,
+		Dest:        `D:\vault\apps\app\t`,
+		Partial:     `D:\vault\apps\app\t.midas-partial`,
+		Bak:         `C:\Users\tester\.claude.midas-bak`,
+	}
+	if err := validateJournal(`D:\vault`, j, "app", "t"); err != nil {
+		t.Fatalf("cross-volume journal rejected: %v", err)
+	}
+	j.Source = `D:\vault\apps\app\t\inside`
+	if err := validateJournal(`D:\vault`, j, "app", "t"); err == nil {
+		t.Fatal("source path inside the vault was accepted")
+	}
+}
+
+func validTestOperationID() string {
+	id, err := NewOperationID()
+	if err != nil {
+		panic(err)
+	}
+	return id
 }
