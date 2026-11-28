@@ -469,7 +469,7 @@ Commands:
   move --all               move every app that has targets to move
   resume <app>             safely restart a validated interrupted copy
   plan <app>               show a read-only move plan
-  analyze <app>            inspect targets and move readiness without changes
+  analyze <app>            alias of plan: inspect targets and move readiness without changes
   run <app> -- <cmd...>    launch a command with temp redirected to the vault
   status                   check every moved target, link and disk space
   restore <app>            move an app's data back to its original location
