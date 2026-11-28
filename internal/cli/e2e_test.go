@@ -46,6 +46,35 @@ func sandboxHomeEnv(t *testing.T, root string) {
 	t.Setenv("USERPROFILE", home)
 }
 
+// unprotectForCleanup restores write permission on everything under root
+// before t.TempDir removes it. Protected backup sets keep owner-write
+// disabled (0500 directories, 0400 files), which makes the TempDir RemoveAll
+// fail with "permission denied" on Unix. Cleanup functions run
+// last-in-first-out, so registering this after t.TempDir runs before the
+// TempDir cleanup.
+func unprotectForCleanup(t *testing.T, root string) {
+	t.Helper()
+	t.Cleanup(func() {
+		_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+			if err != nil || info == nil {
+				return nil // best effort: the tree is going away anyway
+			}
+			if !info.IsDir() && !info.Mode().IsRegular() {
+				return nil // leave links and specials alone
+			}
+			if info.Mode().Perm()&0o200 != 0 {
+				return nil // already writable
+			}
+			if info.IsDir() {
+				_ = os.Chmod(path, 0o700)
+			} else {
+				_ = os.Chmod(path, 0o600)
+			}
+			return nil
+		})
+	})
+}
+
 // TestEndToEndMoveStatusRestoreThroughRunContext covers the primary user
 // pipeline at the CLI level: init a vault, move a real app target, verify the
 // link and manifest, read status, then restore everything back. The codex
@@ -53,6 +82,7 @@ func sandboxHomeEnv(t *testing.T, root string) {
 // fixture and its process detection cannot match a test runner.
 func TestEndToEndMoveStatusRestoreThroughRunContext(t *testing.T) {
 	root := t.TempDir()
+	unprotectForCleanup(t, root)
 	// A config path that does not exist: Load falls back to defaults, so the
 	// test never reads the developer's or runner's real Midas config.
 	t.Setenv("MIDAS_CONFIG", filepath.Join(root, "no-such-config.toml"))
@@ -156,6 +186,7 @@ func assertRealDirectoryCLI(t *testing.T, path string) {
 // requiring each app to be named.
 func TestMoveHelpAndBatchAll(t *testing.T) {
 	root := t.TempDir()
+	unprotectForCleanup(t, root)
 	t.Setenv("MIDAS_CONFIG", filepath.Join(root, "no-such-config.toml"))
 	sandboxHomeEnv(t, root)
 	source := os.Getenv("CODEX_HOME")
